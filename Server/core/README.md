@@ -119,7 +119,15 @@
 ```cpp
 void broadcastJson(const QJsonObject &obj, ClientSession *except = nullptr);
 void broadcastBinary(const QByteArray &data, ClientSession *except = nullptr);
+VideoRelay broadcastVideo(const QByteArray &data, ClientSession *from,
+                          bool screen, bool keyframe, qint64 nowMs);
 ```
+
+`broadcastVideo` — отдельная дорога для видеокадров: получателю, который не
+поспевает, кадр не отдаётся, и поток для него прерывается до следующего
+опорного кадра (`ClientSession::streamBroken`). Возвращает, о чём сказать
+отправителю: кому-то поток не лезет в канал (`congested`) или кто-то догнал и
+ждёт опорный кадр (`needKey`).
 
 Проходит по участникам и шлёт каждому. `except` пропускает одного — обычно
 самого отправителя (медиа-кадр не нужно возвращать тому, кто его прислал).

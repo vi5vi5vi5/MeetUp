@@ -245,6 +245,8 @@ private:
     // кадр (queueBudget), чтобы порог и битрейт считались из одного места.
     int screenBitrate(int presetBitrate, qint64 nowMs, qint64* queueBudget);
     void resetScreenRate();            // новая демонстрация — начинаем с полного
+    // Сервер сказал, что поток не лезет в канал получателю (см. .cpp).
+    void onRemoteCongestion(bool screen);
     void applyCodecSteps();            // ступени лестниц -> обоим воркерам
     void applyCodecChoice();           // выбор человека -> обоим воркерам
     void applyBufferSettings();        // буфер захвата и порог авто-сброса -> воркерам
@@ -383,6 +385,10 @@ private:
     int m_scrBusySamples = 0;
     int m_scrCleanSamples = 0;
     qint64 m_scrRateSampleMs = 0;
+    // Затор у получателя (сигнал сервера): когда о нём сказали в последний
+    // раз и когда мы в последний раз из-за него спускались на ступень.
+    qint64 m_scrRemoteBusyAt = 0;
+    qint64 m_scrRemoteStepAt = 0;
 
     // Что машина умеет кодировать (см. probeCodecs).
     QVariantList m_codecOptions;

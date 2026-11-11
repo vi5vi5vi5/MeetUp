@@ -6,6 +6,7 @@
 #include <memory>
 
 class QWebSocketServer;
+class QTcpServer;
 class QJsonObject;
 class AuthService;
 class ClientSession;
@@ -39,7 +40,9 @@ public:
     quint16 port() const { return m_port; }
 
 private slots:
-    void onNewConnection();
+    void onTcpConnection();             // принят TCP: настроить сокет, отдать на хендшейк
+    void onNewConnection();             // хендшейк WebSocket пройден
+    void probeSessions();               // замер отставания получателей
     void onText(ClientSession *session, const QString &text);
     void onBinary(ClientSession *session, const QByteArray &data);
     void onDisconnected(ClientSession *session);
@@ -57,7 +60,8 @@ private:
     // true — дубликат был: это реконнект, а не новый вход.
     bool dropDuplicate(ConferenceRoom *room, quint32 id);
 
-    QWebSocketServer *m_server;
+    QTcpServer *m_tcp;                  // слушает порт (см. конструктор)
+    QWebSocketServer *m_server;         // только хендшейк, сам не слушает
     RoomRegistry *m_registry;           // не владеет (общий с HTTP API)
     std::shared_ptr<AuthService> m_auth;
     std::shared_ptr<PersonalRoomService> m_personalRooms;
@@ -84,6 +88,14 @@ private:
     // кадр он починит просьбой об опорном, а звук чинить нечем.
     static constexpr quint8 kMsgVideoJpeg = 1;
     static constexpr quint8 kMsgVideoCoded = 3;
+    // Просьба об опорном кадре — сервер шлёт её отправителю сам, когда
+    // получатель, которому поток прерывали, догнал (см. onBinary).
+    static constexpr quint8 kMsgKeyframeReq = 6;
+    // Бит «опорный кадр» в байте flags клиентского заголовка.
+    static constexpr quint8 kFlagKeyframe = 1;
+    // Как часто можно беспокоить одного отправителя по одной полосе.
+    static constexpr int kKeyReqGapMs = 2000;
+    static constexpr int kCongestionGapMs = 1000;
 
     // Потолок картинки в чате и то, сколько пустая комната ждёт сборщика,
     // задаёт владелец сервера (chat.image_max_kb, rooms.idle_ttl_s).

@@ -1,76 +1,67 @@
 #include "SignalingLink.h"
 #include "Protocol.h"
 #include <QWebSocket>
+#include <QSslSocket>
+#include <QTcpSocket>
 #include <QNetworkRequest>
 #include <QTimer>
 #include <QDateTime>
 #include <QSslError>
 #include <QDebug>
 
-// Во сколько байт обходится сообщение с таким payload на выходе из сокета.
+// Сколько байт лежит в сокете и ещё не отдано системе.
 //
-// Это не педантизм, а условие работоспособности всего учёта очереди. Раньше
-// sendBinary прибавлял размер payload, а bytesWritten вычитал то, что реально
-// ушло, — то есть всегда больше на служебные байты кадра. Разница мелкая, но
-// вычитается она из очереди: при умеренном заторе (канал держит процентов
-// семьдесят потока) накопленного за секунду оверхеда хватало, чтобы счётчик
-// сполз в ноль и остался там. А по нему решается и отбраковка кадров, и
-// ступень качества демонстрации — оба механизма молчали ровно тогда, когда
-// были нужнее всего. Это и видно в «Диагностике»: 0 % пропуска у ведущего при
-// полном битрейте на канале, который его очевидно не держит.
+// Число берём у самого сокета, а не считаем сами. Раньше считали: отправка
+// прибавляла размер сообщения, сигнал bytesWritten вычитал ушедшее. Разность
+// копит любую ошибку, а ошибка была встроенной: у wss-соединения QWebSocket
+// отдаёт в bytesWritten ЗАШИФРОВАННЫЕ байты (он подключён к
+// QSslSocket::encryptedBytesWritten), то есть всегда больше, чем мы положили.
 //
-// Клиентский кадр WebSocket: 2 байта базового заголовка, расширенная длина
-// (0/2/8) и 4 байта маски — клиент маскирует всегда (RFC 6455 §5.3).
+// Лечили это сверкой раз в секунду: «ушло хотя бы 87 % положенного — значит
+// очереди нет, обнуляем». И вот это уже была не погрешность, а дыра. Канал,
+// который держит от 87 до 99 % потока, — самый обычный затор: очередь растёт
+// на несколько процентов потока в секунду. Сверка каждую секунду объявляла её
+// пустой, регулятор качества и отбраковка кадров молчали, а настоящая очередь
+// росла без предела (буфер QSslSocket не ограничен ничем) — и вместе с ней
+// опаздывало всё, что мы отправляем, включая голос.
 //
-// Цену TLS сюда НЕ добавляем, хотя соединение и бывает wss. Причина в том, как
-// устроен QSslSocket: bytesWritten он отдаёт по НЕзашифрованным байтам, то
-// есть ровно по тем, что мы в него положили. Если бы это оказалось не так,
-// ошибка вышла бы в безопасную сторону — счётчик занижен, а не завышен, и его
-// подберёт ресинхрон. Завышение же не лечится ничем: очередь росла бы сама по
-// себе, и мы навсегда решили бы, что канал в заторе.
-static qint64 wireSize(qint64 payload) {
-    qint64 n = payload + 2 + 4;
-    if (payload >= 126) n += (payload > 0xFFFF) ? 8 : 2;
-    return n;
+// Сам QWebSocket нужного числа не даёт: его bytesToWrite() у wss показывает
+// только то, что ещё не зашифровано, а зашифрованное лежит глубже. Поэтому
+// достаём сокет, на котором он стоит: QWebSocket создаёт его своим дочерним
+// объектом. Не нашёлся (другая версия Qt устроена иначе) — берём то, что даёт
+// QWebSocket: для ws:// это то же самое число, для wss:// — заниженное, но
+// хотя бы не выдуманное.
+qint64 SignalingLink::queuedNow() {
+    if (!m_ws) return 0;
+    if (!m_tcp) {
+        m_ssl = m_ws->findChild<QSslSocket*>(QString(), Qt::FindDirectChildrenOnly);
+        m_tcp = m_ssl ? static_cast<QTcpSocket*>(m_ssl.data())
+                      : m_ws->findChild<QTcpSocket*>(QString(), Qt::FindDirectChildrenOnly);
+    }
+    // У шифрованного сокета очередей две: ещё не зашифрованное и уже
+    // зашифрованное, но не отданное системе.
+    if (m_ssl) return m_ssl->bytesToWrite() + m_ssl->encryptedBytesToWrite();
+    if (m_tcp) return m_tcp->bytesToWrite();
+    return m_ws->bytesToWrite();
+}
+
+void SignalingLink::publishQueue() {
+    m_buffered.store(queuedNow(), std::memory_order_relaxed);
 }
 
 SignalingLink::SignalingLink(QObject* parent) : QObject(parent) {}
 
 SignalingLink::~SignalingLink() { /* сокет — child, удалится сам */ }
 
-// Страховка от дрейфа оценки. Очередь мы ведём разностью, а разность копит
-// любую систематическую ошибку — поэтому раз в секунду сверяемся с фактом:
-// если за окно сокет отдал примерно всё, что мы в него положили, значит
-// очереди нет, какой бы ни была накопленная арифметика.
-//
-// «Примерно» — с запасом в 15 %, и он односторонний. Недооценить размер
-// сообщения мы можем (см. wireSize), переоценить — нет, так что допуск нужен
-// только сверху. Затор при этом виден: если канал держит меньше девяти
-// десятых потока, условие не выполнится и счётчик продолжит расти.
-//
-// По часам, а не по таймеру: объект создаётся на GUI-потоке и переезжает на
-// свой уже готовым, так что запущенный в конструкторе таймер принадлежал бы
-// не тому потоку. Зовётся из тех же мест, где очередь и меняется, — значит
-// сверка случается ровно тогда, когда есть что сверять.
-void SignalingLink::resyncQueue() {
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    if (m_resyncAt == 0) { m_resyncAt = now; return; }
-    if (now - m_resyncAt < 1000) return;
-    m_resyncAt = now;
-    if (m_wirePut > 0 && m_wireOut * 100 >= m_wirePut * 87) {
-        m_wireQueued = 0;
-        m_buffered.store(0, std::memory_order_relaxed);
-    }
-    m_wirePut = 0;
-    m_wireOut = 0;
-}
-
 void SignalingLink::open(const QUrl& url, const QString& sessionToken) {
     // Пересоздаём сокет на каждую попытку (переиспользовать закрытый нельзя).
     if (m_ws) { m_ws->deleteLater(); m_ws = nullptr; }
     m_connected.store(false, std::memory_order_relaxed);
     m_buffered.store(0, std::memory_order_relaxed);
-    m_wireQueued = m_wirePut = m_wireOut = m_resyncAt = 0;
+    // Прежний сокет ещё жив до возврата в цикл событий (deleteLater) — его
+    // очередь нас больше не интересует, новый найдём при первом обращении.
+    m_tcp.clear();
+    m_ssl.clear();
 
     m_ws = new QWebSocket(QString(), QWebSocketProtocol::VersionLatest, this);
 
@@ -84,14 +75,9 @@ void SignalingLink::open(const QUrl& url, const QString& sessionToken) {
         });
     connect(m_ws, &QWebSocket::textMessageReceived, this, &SignalingLink::textMessage);
     connect(m_ws, &QWebSocket::binaryMessageReceived, this, &SignalingLink::onBinary);
-    // Учёт неотправленного: отправка прибавляет оценку размера на проводе,
-    // подтверждения ОС — вычитают ровно те же единицы (см. wireSize).
-    connect(m_ws, &QWebSocket::bytesWritten, this, [this](qint64 n) {
-        m_wireOut += n;
-        m_wireQueued = qMax<qint64>(0, m_wireQueued - n);
-        m_buffered.store(m_wireQueued, std::memory_order_relaxed);
-        resyncQueue();
-        });
+    // Система забрала очередную порцию — очередь стала короче. Само число
+    // из сигнала нам не нужно (см. queuedNow), нужен только повод перечитать.
+    connect(m_ws, &QWebSocket::bytesWritten, this, [this](qint64) { publishQueue(); });
     // Диагностика: молча падающий сокет выглядит как вечное «переподключение»,
     // а причина (DNS, TLS, отказ сервера) видна только здесь.
     connect(m_ws, &QWebSocket::errorOccurred, this, [this](QAbstractSocket::SocketError e) {
@@ -133,24 +119,17 @@ void SignalingLink::onBinary(const QByteArray& d) {
 
 void SignalingLink::sendText(const QString& text) {
     if (m_ws && m_ws->state() == QAbstractSocket::ConnectedState) {
-        // Текст тоже занимает канал, и в очередь его класть надо: чат с
-        // картинкой — это сотни килобайт, то есть заметно больше любого кадра.
-        const qint64 wire = wireSize(text.toUtf8().size());
-        m_wireQueued += wire;
-        m_wirePut += wire;
-        m_buffered.store(m_wireQueued, std::memory_order_relaxed);
+        // Текст занимает тот же канал: чат с картинкой — это сотни килобайт,
+        // то есть заметно больше любого кадра.
         m_ws->sendTextMessage(text);
+        publishQueue();
     }
 }
 
 void SignalingLink::sendBinary(const QByteArray& frame) {
     if (m_ws && m_ws->state() == QAbstractSocket::ConnectedState) {
-        const qint64 wire = wireSize(frame.size());
-        m_wireQueued += wire;
-        m_wirePut += wire;
-        m_buffered.store(m_wireQueued, std::memory_order_relaxed);
-        resyncQueue();
         m_ws->sendBinaryMessage(frame);
+        publishQueue();
     }
 }
 
@@ -183,5 +162,6 @@ void SignalingLink::detachSocket() {
     m_ws = nullptr;
     m_connected.store(false, std::memory_order_relaxed);
     m_buffered.store(0, std::memory_order_relaxed);
-    m_wireQueued = m_wirePut = m_wireOut = m_resyncAt = 0;
+    m_tcp.clear();
+    m_ssl.clear();
 }

@@ -131,6 +131,10 @@ signals:
     void screenChanged();
     void pingChanged();
     void screenBusy();       // слот занят другим — показать уведомление
+    // Сервер сообщает: наш поток не лезет в канал кому-то из получателей
+    // (screen — полоса демонстрации, иначе камера). Свою исходящую очередь мы
+    // видим сами, а про чужой входящий канал узнать больше неоткуда.
+    void remoteCongestion(bool screen);
     // Первый успешный вход в комнату (не реконнект) — для локальной истории.
     void joinedRoom(const QString& code, const QString& title);
 

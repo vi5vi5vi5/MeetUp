@@ -2,6 +2,7 @@
 #include "core/ClientSession.h"
 
 #include <QDateTime>
+#include <QDebug>
 #include <QJsonObject>
 #include <QJsonArray>
 
@@ -51,29 +52,84 @@ void ConferenceRoom::broadcastJson(const QJsonObject &obj, ClientSession *except
             s->sendJson(obj);
 }
 
-// Ретрансляция медиакадра.
-//
-// dropIfBusy решает судьбу получателя, чей канал уже́ потока. Раньше выбора не
-// было: сервер отдавал кадр всем подряд, и у отстающего очередь росла без
-// границы — прямо в памяти сервера. Ронять её было некому, поэтому кадры
-// доезжали все, но со всё большим опозданием: через минуту такой демонстрации
-// человек смотрел прошлое и не мог понять, почему «интернет вроде есть».
-//
-// Ронять видеокадры при этом безопасно ровно потому, что приёмник умеет
-// попросить опорный (KEYFRAME_REQ): пропуск лечится сам и стоит секунды
-// заглушки вместо минуты растущего отставания. А вот звук и служебные
-// сообщения не роняем никогда — они мелкие, и терять их незачем.
-void ConferenceRoom::broadcastBinary(const QByteArray &data, ClientSession *except,
-                                     bool dropIfBusy) const
+void ConferenceRoom::broadcastBinary(const QByteArray &data, ClientSession *except) const
 {
+    for (ClientSession *s : m_sessions)
+        if (s != except)
+            s->sendBinary(data);
+}
+
+// Ретрансляция видеокадра.
+//
+// Получателю, чей канал уже потока, кадр не отдаём: иначе очередь к нему
+// растёт без границы, кадры доезжают все, но со всё большим опозданием, и
+// через минуту демонстрации человек смотрит прошлое. А вместе с картинкой в
+// той же очереди стоят звук и ответ на его пинг — поэтому «пинг в секундах» и
+// «плохо слышно» при тяжёлой демонстрации были одной и той же бедой.
+//
+// Два правила, без которых выброс кадра делал хуже, чем его доставка.
+//
+// 1. Уронили один — роняем все до опорного. Номеров кадров в протоколе нет, и
+//    приёмник о пропуске не узнаёт: следующую дельту декодер разберёт поверх
+//    не той опоры и молча покажет мусор. У демонстрации опорный кадр идёт раз
+//    в тридцать секунд — столько человек и смотрел на рассыпанную картинку.
+//    Теперь поток для него прерывается целиком (streamBroken) и возобновляется
+//    только с опорного кадра.
+//
+// 2. Опорный кадр просим мы сами и только когда получатель догнал. Просить
+//    раньше бессмысленно: четвертьмегабайтный кадр встал бы в ту же забитую
+//    очередь. Просьба уходит отправителю, а не всей комнате.
+//
+// Отстаёт ли получатель, решают два признака. Наш буфер (pendingBytes) —
+// быстрый, но близорукий: он видит только первое звено пути. Сквозная задержка
+// (ClientSession::lagging) — честная при любом числе прокси между нами и
+// человеком.
+ConferenceRoom::VideoRelay ConferenceRoom::broadcastVideo(const QByteArray &data,
+                                                          ClientSession *from, bool screen,
+                                                          bool keyframe, qint64 nowMs) const
+{
+    VideoRelay out;
+    const quint32 sender = from->id();
     const qint64 slow = slowClientBytes();
     for (ClientSession *s : m_sessions) {
-        if (s == except)
+        if (s == from)
             continue;
-        if (dropIfBusy && s->pendingBytes() > slow)
+        const qint64 pending = s->pendingBytes();
+
+        if (s->streamBroken(sender, screen)) {
+            // Догнал — значит и наш буфер почти пуст, и сквозная задержка
+            // вернулась к обычной. Порог буфера вчетверо ниже того, с которого
+            // начали ронять: иначе возобновились бы на самой границе и тут же
+            // прервались снова.
+            const bool caughtUp = pending <= slow / 4 && s->caughtUp(nowMs);
+            if (caughtUp && keyframe) {
+                s->setStreamBroken(sender, screen, false);
+                s->sendBinary(data);
+                qInfo().noquote() << QStringLiteral(
+                    "relay: получатель id=%1 догнал — поток от id=%2 возобновлён с опорного кадра")
+                    .arg(s->id()).arg(sender);
+                continue;
+            }
+            if (caughtUp)
+                out.needKey = true;
+            else
+                out.congested = true;
             continue;
+        }
+
+        if (pending > slow || s->lagging(nowMs)) {
+            s->setStreamBroken(sender, screen, true);
+            out.congested = true;
+            qInfo().noquote() << QStringLiteral(
+                "relay: получатель id=%1 не поспевает за %2 от id=%3 "
+                "(в буфере %4 КБ, отставание %5 мс) — поток прерван до опорного кадра")
+                .arg(s->id()).arg(screen ? QStringLiteral("экраном") : QStringLiteral("камерой"))
+                .arg(sender).arg(pending / 1000).arg(s->lagMs(nowMs));
+            continue;
+        }
         s->sendBinary(data);
     }
+    return out;
 }
 
 // Порог «не поспевает» — на полосу. Полос всегда хотя бы одна (камеры), плюс

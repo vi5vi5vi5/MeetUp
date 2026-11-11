@@ -10,6 +10,8 @@
 
 #include <QWebSocketServer>
 #include <QWebSocket>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QHostAddress>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -32,15 +34,26 @@ ConferenceServer::ConferenceServer(quint16 port, RoomRegistry *registry,
 {
     m_server = new QWebSocketServer(QStringLiteral("MeetUp"),
                                     QWebSocketServer::NonSecureMode, this);
+    connect(m_server, &QWebSocketServer::newConnection,
+            this, &ConferenceServer::onNewConnection);
 
-    if (m_server->listen(QHostAddress::Any, port)) {
-        connect(m_server, &QWebSocketServer::newConnection,
-                this, &ConferenceServer::onNewConnection);
+    // Порт слушаем сами, а QWebSocketServer отдаём уже принятый сокет
+    // (handleConnection). Причина одна: до сокета, который QWebSocketServer
+    // принял сам, не добраться, а настроить его надо.
+    m_tcp = new QTcpServer(this);
+    connect(m_tcp, &QTcpServer::newConnection, this, &ConferenceServer::onTcpConnection);
+
+    if (m_tcp->listen(QHostAddress::Any, port)) {
         qCInfo(lcApp).noquote() << QStringLiteral("WebSocket: порт %1").arg(port);
     } else {
         qCritical().noquote() << QStringLiteral("Failed to listen on port %1: %2")
-                                     .arg(port).arg(m_server->errorString());
+                                     .arg(port).arg(m_tcp->errorString());
     }
+
+    // Замер отставания получателей (см. ClientSession::probe).
+    auto *probeTimer = new QTimer(this);
+    connect(probeTimer, &QTimer::timeout, this, &ConferenceServer::probeSessions);
+    probeTimer->start(ClientSession::kProbeIntervalMs);
 
     auto *purgeTimer = new QTimer(this);
     connect(purgeTimer, &QTimer::timeout, this, &ConferenceServer::purgeIdleRooms);
@@ -49,12 +62,38 @@ ConferenceServer::ConferenceServer(quint16 port, RoomRegistry *registry,
 
 ConferenceServer::~ConferenceServer()
 {
-    m_server->close();
+    m_tcp->close();
 }
 
 bool ConferenceServer::isListening() const
 {
-    return m_server->isListening();
+    return m_tcp->isListening();
+}
+
+void ConferenceServer::onTcpConnection()
+{
+    while (QTcpSocket *socket = m_tcp->nextPendingConnection()) {
+        // Без задержки Нейгла. Qt включает это сам только на клиентской
+        // стороне WebSocket; на принятых сокетах алгоритм остаётся, и мелкие
+        // пакеты — кадр звука раз в 20 мс, замер отставания — ждут
+        // подтверждения предыдущих и уходят пачками.
+        socket->setSocketOption(QAbstractSocket::LowDelayOption, 1);
+        socket->setSocketOption(QAbstractSocket::KeepAliveOption, 1);
+        // Буфер отправки в ядре — с потолком. По умолчанию ядро растит его до
+        // нескольких мегабайт, и всё, что в нём лежит, мы уже считаем
+        // отправленным: pendingBytes() этих байт не видит. Полмегабайта
+        // хватает на любой опорный кадр, а дальше затор виден нам сразу.
+        socket->setSocketOption(QAbstractSocket::SendBufferSizeSocketOption, 512 * 1024);
+        m_server->handleConnection(socket);
+    }
+}
+
+void ConferenceServer::probeSessions()
+{
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    for (ClientSession *s : std::as_const(m_sessions))
+        if (s->room())
+            s->probe(now);
 }
 
 void ConferenceServer::onNewConnection()
@@ -448,11 +487,47 @@ void ConferenceServer::onBinary(ClientSession *session, const QByteArray &data)
     out.append(char((id >> 24) & 0xFF));
     out.append(data.mid(1));                // flags(1) + codec(1) + timestamp_ms(8) + payload
 
-    // Видео можно не досылать тому, кто захлебнулся; звук и служебные кадры
-    // (просьба об опорном, жалоба на кодек) идут всегда.
-    const bool video = (type == kMsgVideoCoded || type == kMsgVideoJpeg
-                        || type == kMsgScreenCoded || type == kMsgScreenJpeg);
-    room->broadcastBinary(out, session, video);
+    // Звук и служебные кадры (просьба об опорном, жалоба на кодек) идут всем
+    // и всегда; видео — только тем, кто поспевает.
+    const bool screen = (type == kMsgScreenCoded || type == kMsgScreenJpeg);
+    const bool video = screen || type == kMsgVideoCoded || type == kMsgVideoJpeg;
+    if (!video) {
+        room->broadcastBinary(out, session);
+        return;
+    }
+
+    // Опорный ли кадр, сказано в открытой части заголовка (flags, бит 0) —
+    // payload при этом может быть зашифрован, нам он и не нужен. Кадр JPEG
+    // самодостаточен всегда.
+    const bool jpeg = (type == kMsgVideoJpeg || type == kMsgScreenJpeg);
+    const bool keyframe = jpeg || (quint8(data.at(1)) & kFlagKeyframe) != 0;
+
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const ConferenceRoom::VideoRelay relay =
+        room->broadcastVideo(out, session, screen, keyframe, now);
+
+    // Кто-то догнал и ждёт опорный кадр — просим его у отправителя сами.
+    // Формат тот же, что у просьбы от клиента (KEYFRAME_REQ с полосой в
+    // payload), sender_id = 0: просит сервер. Не чаще раза в две секунды на
+    // полосу: опорный кадр тяжёл для ВСЕХ получателей, а не только для того,
+    // ради кого он заказан.
+    if (relay.needKey && session->takeKeyReqSlot(screen, now, kKeyReqGapMs)) {
+        QByteArray req(15, char(0));
+        req[0] = char(kMsgKeyframeReq);
+        req.append(char(screen ? kMsgScreenCoded : kMsgVideoCoded));
+        session->sendBinary(req);
+    }
+
+    // Кому-то поток не лезет в канал — говорим об этом отправителю: только он
+    // может сделать поток уже. Свою исходящую очередь он видит сам, а про
+    // чужой входящий канал ему больше узнать неоткуда. Клиент, не знающий
+    // этого сообщения, его пропустит.
+    if (relay.congested && session->takeCongestionSlot(screen, now, kCongestionGapMs)) {
+        session->sendJson(QJsonObject{
+            {"type", "congestion"},
+            {"lane", screen ? "screen" : "camera"},
+        });
+    }
 }
 
 void ConferenceServer::onDisconnected(ClientSession *session)

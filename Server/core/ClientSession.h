@@ -3,6 +3,7 @@
 #include <QObject>
 #include <QString>
 #include <QByteArray>
+#include <QSet>
 
 class QWebSocket;
 class QJsonObject;
@@ -59,6 +60,79 @@ public:
     // канал у всех разный, а релеим мы всем одно и то же.
     qint64 pendingBytes() const;
 
+    // ---- Замер отставания получателя ----
+    //
+    // pendingBytes() видит только наш собственный буфер. Между нами и
+    // человеком — nginx, а у владельца сервера нередко ещё прокси-другой, и у
+    // каждого звена свои буферы в ядре по нескольку мегабайт. Пока они не
+    // заполнятся ВСЕ, наш буфер пуст, а человек уже смотрит прошлое.
+    //
+    // Поэтому меряем сквозную задержку: шлём служебный ping WebSocket, он
+    // встаёт в ту же очередь, что и кадры, а pong возвращается по встречному,
+    // свободному направлению. Время до ответа — это и есть глубина очереди к
+    // получателю, сколько бы звеньев её ни держало. Отвечают на ping и браузер,
+    // и QWebSocket сами, клиентам для этого ничего знать не нужно.
+    //
+    // probe() зовёт сервер по таймеру (раз в kProbeIntervalMs): шлёт ping, если
+    // прошлый уже вернулся, и заодно отмечает, как давно держится отставание.
+    void probe(qint64 nowMs);
+    // На сколько миллисекунд получатель сейчас отстаёт от своей обычной
+    // задержки. 0 — не отстаёт или ещё ни разу не ответил (тогда судим только
+    // по pendingBytes: клиент, не умеющий pong, не должен остаться без видео).
+    int lagMs(qint64 nowMs) const;
+    // Отстаёт УСТОЙЧИВО: дольше kLagHoldMs подряд либо сразу очень глубоко.
+    // Одного замера мало: опорный кадр демонстрации — это сотни килобайт
+    // разом, и на небыстром канале он сам даёт всплеск в те же сотни
+    // миллисекунд. Резать поток на каждом таком всплеске значило бы просить
+    // новый опорный кадр в ответ на предыдущий — и так по кругу.
+    bool lagging(qint64 nowMs) const
+    {
+        // Текущее отставание сверяем заново: отметку «с какого момента»
+        // обновляет таймер, и между его тиками она может быть уже неправдой —
+        // получатель догнал, а мы по старой отметке прервали бы ему поток
+        // сразу после опорного кадра.
+        const int lag = lagMs(nowMs);
+        return lag > kLagDeepMs
+            || (lag > kLagHighMs && m_lagHighSinceMs != 0
+                && nowMs - m_lagHighSinceMs >= kLagHoldMs);
+    }
+    // Очередь разошлась — можно возобновлять поток с опорного кадра.
+    bool caughtUp(qint64 nowMs) const { return lagMs(nowMs) <= kLagCalmMs; }
+
+    static constexpr int kProbeIntervalMs = 100;
+    static constexpr int kLagHighMs = 350;    // выше — «отстаёт»…
+    static constexpr int kLagHoldMs = 700;    // …если держится столько подряд
+    static constexpr int kLagDeepMs = 1500;   // а столько — уже без выдержки
+    static constexpr int kLagCalmMs = 150;    // ниже — «догнал»
+
+    // ---- Прерванные потоки видео ----
+    //
+    // Уронив кадр, обязаны ронять и все следующие до опорного: дельта-кадр без
+    // предыдущего декодер разберёт в мусор и не заметит этого (номеров кадров
+    // в протоколе нет). Здесь — пометка «этому получателю поток такого-то
+    // отправителя прерван». Полос две: камера и экран.
+    bool streamBroken(quint32 sender, bool screen) const
+    {
+        return m_broken.contains(streamKey(sender, screen));
+    }
+    void setStreamBroken(quint32 sender, bool screen, bool broken)
+    {
+        if (broken) m_broken.insert(streamKey(sender, screen));
+        else        m_broken.remove(streamKey(sender, screen));
+    }
+    void clearBrokenStreams() { m_broken.clear(); }
+
+    // ---- Ограничители частоты обращений К ЭТОЙ сессии как к отправителю ----
+    // true — пора (и отметка времени обновлена); false — ещё рано.
+    bool takeKeyReqSlot(bool screen, qint64 nowMs, int gapMs)
+    {
+        return takeSlot(m_lastKeyReqMs[screen ? 1 : 0], nowMs, gapMs);
+    }
+    bool takeCongestionSlot(bool screen, qint64 nowMs, int gapMs)
+    {
+        return takeSlot(m_lastCongestionMs[screen ? 1 : 0], nowMs, gapMs);
+    }
+
     // Вежливое закрытие сокета; disconnected придёт обычным путём.
     void close();
 
@@ -71,8 +145,34 @@ private slots:
     void onTextMessageReceived(const QString &text);
     void onBinaryMessageReceived(const QByteArray &data);
     void onSocketDisconnected();
+    void onPong(quint64 elapsedMs, const QByteArray &payload);
 
 private:
+    static quint64 streamKey(quint32 sender, bool screen)
+    {
+        return (quint64(sender) << 1) | (screen ? 1 : 0);
+    }
+    static bool takeSlot(qint64 &last, qint64 nowMs, int gapMs)
+    {
+        if (last != 0 && nowMs - last < gapMs)
+            return false;
+        last = nowMs;
+        return true;
+    }
+
+    QSet<quint64> m_broken;             // прерванные потоки видео (см. выше)
+    qint64 m_lastKeyReqMs[2] = {0, 0};      // [камера, экран]
+    qint64 m_lastCongestionMs[2] = {0, 0};
+
+    // Замер отставания. Свой счётчик и своя метка времени, а не elapsedTime из
+    // сигнала pong: тот отсчитывается от ПОСЛЕДНЕГО ping, и опоздавший ответ на
+    // предыдущий дал бы ложно маленькое число.
+    quint32 m_probeSeq = 0;
+    qint64 m_probeSentMs = 0;           // 0 — ответ получен, можно слать следующий
+    int m_rttMs = 0;                    // последний замер
+    int m_rttBaseMs = -1;               // обычная задержка этого человека; -1 — ещё не знаем
+    qint64 m_lagHighSinceMs = 0;        // с какого момента отставание выше kLagHighMs; 0 — не выше
+
     QWebSocket *m_socket;
     quint32 m_id = 0;
     QString m_name;

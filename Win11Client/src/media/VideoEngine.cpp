@@ -96,9 +96,16 @@ static void stopThread(QThread*& t, int ms) {
 // у открытого кодировщика нельзя, его надо переоткрыть, а переоткрытие стоит
 // опорного кадра — то есть всплеска в том самом сокете, который мы пытаемся
 // разгрузить. Плавный регулятор устраивал бы такой всплеск каждые несколько
-// секунд. Пять ступеней с шагом около 30 % покрывают путь от 3.5 Мбит/с почти
-// до 900 кбит/с и переключаются редко.
-static const double kScreenRateLevels[] = { 1.0, 0.7, 0.5, 0.35, 0.25 };
+// секунд. Ступени с шагом около 30 % переключаются редко.
+//
+// Нижних ступеней две добавлено позже, и вот зачем. Пока потолок битрейта
+// считался из пресета (до 3.5 Мбит/с), четверти от него хватало с запасом. Но
+// потолок можно поднять руками до 80 Мбит/с, и тогда четверть — это 20: канал,
+// который не тянет и столько, оставался бы в заторе навсегда.
+static const double kScreenRateLevels[] = { 1.0, 0.7, 0.5, 0.35, 0.25, 0.17, 0.12 };
+// Ниже этого битрейта не опускаемся, какая бы ни была ступень: дальше картинка
+// экрана перестаёт читаться, и смысла в ней уже нет.
+static const int kScreenRateFloor = 400000;
 static const int kScreenRateLevelCount =
     int(sizeof(kScreenRateLevels) / sizeof(kScreenRateLevels[0]));
 
@@ -238,6 +245,9 @@ VideoEngine::VideoEngine(SignalingClient* conf, MediaSettings* settings,
             this, &VideoEngine::applyCursorSetting);
     // Слот демонстрации закрепил сервер (§4.3) — только после этого снимаем.
     connect(conf, &SignalingClient::screenChanged, this, &VideoEngine::onScreenSlotChanged);
+    // Поток не лезет в канал кому-то из получателей — сервер говорит об этом
+    // нам, потому что сделать поток уже можем только мы.
+    connect(conf, &SignalingClient::remoteCongestion, this, &VideoEngine::onRemoteCongestion);
 
     // Кодирование живёт вне GUI-потока: тяжёлые sws_scale + encode на нём
     // запинали бы отрисовку (при перетаскивании окна — особенно заметно).
@@ -1512,6 +1522,46 @@ void VideoEngine::resetScreenRate() {
     m_scrBusySamples = 0;
     m_scrCleanSamples = 0;
     m_scrRateSampleMs = 0;
+    m_scrRemoteBusyAt = 0;
+    m_scrRemoteStepAt = 0;
+}
+
+// Битрейт ступени: множитель пресета, но не ниже общего пола (и не выше
+// самого пресета, если он и так ниже пола).
+static int levelBitrate(int presetBitrate, int level) {
+    return qMax(int(presetBitrate * kScreenRateLevels[level]),
+                qMin(presetBitrate, kScreenRateFloor));
+}
+
+// Затор у ПОЛУЧАТЕЛЯ.
+//
+// Регулятор ниже смотрит на нашу собственную исходящую очередь, и этого мало:
+// наш канал может быть вдесятеро шире, чем входящий у зрителя. Тогда у нас всё
+// чисто, полный битрейт, ноль пропусков — а у него сервер режет поток, и
+// картинка стоит. Узнать об этом нам неоткуда, кроме как от сервера: он один
+// видит, что получатель не поспевает, и говорит об этом раз в секунду, пока
+// это так.
+//
+// Реакция та же, что на собственный затор, — ступень вниз, — но не чаще раза
+// в две секунды: смена ступени доходит до кодировщика не мгновенно (он
+// переоткрывается с выдержкой), и спускаться быстрее, чем виден результат
+// прошлого спуска, значит проскочить нужную ступень.
+//
+// Цена решения известна: один зритель на плохой сети опускает качество всем.
+// Без раздельных потоков под каждого получателя иначе не бывает, а для
+// разговора нескольких человек картинка попроще у всех лучше, чем стоящая у
+// одного.
+void VideoEngine::onRemoteCongestion(bool screen) {
+    if (!screen || !m_scrCapturing) return;      // у камеры ступеней нет
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    m_scrRemoteBusyAt = now;
+    m_scrCleanSamples = 0;                       // подниматься пока рано
+    if (now - m_scrRemoteStepAt < 2000) return;
+    m_scrRemoteStepAt = now;
+    if (m_scrRateLevel >= kScreenRateLevelCount - 1) return;
+    ++m_scrRateLevel;
+    qInfo() << "VideoEngine: затор у получателя, демонстрация -> ступень" << m_scrRateLevel
+            << "битрейт" << levelBitrate(m_settings->screenPreset().bitrate, m_scrRateLevel);
 }
 
 // Что делать, когда канал не вмещает то, что мы производим.
@@ -1528,7 +1578,7 @@ void VideoEngine::resetScreenRate() {
 // того, что мы сами производим, — поэтому после снижения качества он опускается
 // вместе с потоком, а не остаётся прежним.
 int VideoEngine::screenBitrate(int presetBitrate, qint64 nowMs, qint64* queueBudget) {
-    const int target = int(presetBitrate * kScreenRateLevels[m_scrRateLevel]);
+    const int target = levelBitrate(presetBitrate, m_scrRateLevel);
     // Бюджет очереди: полсекунды текущего потока, но не меньше 128 КБ — иначе
     // на низких ступенях в него не влезал бы даже один опорный кадр.
     const qint64 budget = qBound(qint64(128000), qint64(target) / 8 / 2, qint64(1500000));
@@ -1540,7 +1590,11 @@ int VideoEngine::screenBitrate(int presetBitrate, qint64 nowMs, qint64* queueBud
     m_scrRateSampleMs = nowMs;
 
     const qint64 queued = m_conf->bufferedBytes();
+    // Пока сервер говорит о заторе у получателя (он повторяет это раз в
+    // секунду), чистая очередь у нас самих ничего не значит.
+    const bool remoteBusy = m_scrRemoteBusyAt != 0 && nowMs - m_scrRemoteBusyAt < 3000;
     if (queued > budget)            { ++m_scrBusySamples;  m_scrCleanSamples = 0; }
+    else if (remoteBusy)            { m_scrCleanSamples = 0; m_scrBusySamples = 0; }
     else if (queued < budget / 4)   { ++m_scrCleanSamples; m_scrBusySamples = 0; }
 
     // Несимметрично намеренно: вниз — после 1.5 с затора, вверх — только после
@@ -1551,12 +1605,12 @@ int VideoEngine::screenBitrate(int presetBitrate, qint64 nowMs, qint64* queueBud
         ++m_scrRateLevel;
         m_scrBusySamples = 0;
         qInfo() << "VideoEngine: демонстрация -> ступень" << m_scrRateLevel
-                << "битрейт" << int(presetBitrate * kScreenRateLevels[m_scrRateLevel]);
+                << "битрейт" << levelBitrate(presetBitrate, m_scrRateLevel);
     } else if (m_scrCleanSamples >= 20 && m_scrRateLevel > 0) {
         --m_scrRateLevel;
         m_scrCleanSamples = 0;
         qInfo() << "VideoEngine: демонстрация -> ступень" << m_scrRateLevel
-                << "битрейт" << int(presetBitrate * kScreenRateLevels[m_scrRateLevel]);
+                << "битрейт" << levelBitrate(presetBitrate, m_scrRateLevel);
     }
     return target;
 }

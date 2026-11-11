@@ -319,6 +319,11 @@ void SignalingClient::onJson(const QJsonObject& msg) {
         return;
     }
 
+    if (type == "congestion") {
+        emit remoteCongestion(msg.value("lane").toString() == "screen");
+        return;
+    }
+
     if (type == "error") {
         handleError(msg.value("reason").toString());
         return;
