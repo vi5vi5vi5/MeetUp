@@ -15,6 +15,9 @@ Item {
     property bool mic: true
     property bool cam: true
     property bool speaking: false
+    // Участник-программа (музыкальный бот, колонка): рамка «звучит» у него
+    // фиолетовая, а рядом с именем — пометка.
+    property bool bot: false
     property bool isSelf: false
     property var pid: 0          // id участника — ключ привязки к Media
     property bool live: false    // Media сообщил: картинка реально идёт
@@ -149,7 +152,7 @@ Item {
             radius: Theme.radiusLg
             color: "transparent"
             border.width: root.speaking ? 2 : 1
-            border.color: root.speaking ? Theme.accent : Theme.border
+            border.color: root.speaking ? (root.bot ? Theme.bot : Theme.accent) : Theme.border
             Behavior on border.color { ColorAnimation { duration: Theme.durFast } }
         }
 
@@ -224,13 +227,24 @@ Item {
                     color: Theme.textMuted
                 }
                 Text {
+                    id: botTag
+                    visible: root.bot
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "БОТ"
+                    color: Theme.bot
+                    font.family: Theme.uiFont
+                    font.pixelSize: Theme.text2xs
+                    font.weight: Font.Bold
+                }
+                Text {
                     anchors.verticalCenter: parent.verticalCenter
                     text: root.name + (root.isSelf ? " · вы" : "")
                     // Имя бывает до 40 знаков, а плитка в плёнке — 168 px: чип
                     // не должен выезжать за её край, режем многоточием. Ширина
                     // чипа = текст + поля + значки, отсюда и вычитаемое.
                     width: Math.min(implicitWidth, tile.width - 20 - 16
-                                    - (micIcon.visible ? 19 : 0) - (muteIcon.visible ? 19 : 0))
+                                    - (micIcon.visible ? 19 : 0) - (muteIcon.visible ? 19 : 0)
+                                    - (botTag.visible ? botTag.implicitWidth + 6 : 0))
                     elide: Text.ElideRight
                     color: Theme.dark ? "#ffffff" : Theme.text
                     font.family: Theme.uiFont

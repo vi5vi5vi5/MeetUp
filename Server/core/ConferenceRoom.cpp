@@ -59,6 +59,14 @@ void ConferenceRoom::broadcastBinary(const QByteArray &data, ClientSession *exce
             s->sendBinary(data);
 }
 
+void ConferenceRoom::broadcastAudio(const QByteArray &data, ClientSession *from, int lane) const
+{
+    const quint32 sender = from->id();
+    for (ClientSession *s : m_sessions)
+        if (s != from && s->wants(ClientSession::Lane(lane), sender))
+            s->sendBinary(data);
+}
+
 // Ретрансляция видеокадра.
 //
 // Получателю, чей канал уже потока, кадр не отдаём: иначе очередь к нему
@@ -91,9 +99,18 @@ ConferenceRoom::VideoRelay ConferenceRoom::broadcastVideo(const QByteArray &data
     VideoRelay out;
     const quint32 sender = from->id();
     const qint64 slow = slowClientBytes();
+    const ClientSession::Lane lane = screen ? ClientSession::LaneScreen
+                                            : ClientSession::LaneCamera;
     for (ClientSession *s : m_sessions) {
         if (s == from)
             continue;
+        // Получатель от полосы отказался. Поток для него помечаем прерванным:
+        // когда он подпишется снова, первым кадром обязан стать опорный, и
+        // пометка сама приведёт к просьбе о нём (ветка needKey ниже).
+        if (!s->wants(lane, sender)) {
+            s->setStreamBroken(sender, screen, true);
+            continue;
+        }
         const qint64 pending = s->pendingBytes();
 
         if (s->streamBroken(sender, screen)) {
@@ -157,6 +174,8 @@ QJsonArray ConferenceRoom::participantsJson() const
         o["name"] = s->name();
         o["mic"] = s->micOn();
         o["cam"] = s->camOn();
+        if (!s->kind().isEmpty())
+            o["kind"] = s->kind();
         if (s->userId() >= 0) {
             // Аватарка авторизованного: клиент строит URL по user_id и версии.
             o["user_id"] = s->userId();

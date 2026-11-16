@@ -1,6 +1,7 @@
 #pragma once
 #include <QObject>
 #include <QHash>
+#include <QSet>
 
 class SignalingClient;
 class MediaSettings;
@@ -98,4 +99,7 @@ private:
     bool m_scrLive = false;             // звук демонстрации приходит
     QHash<qint64, int> m_peerVolume;    // проценты; нет записи = 100
     QHash<qint64, int> m_screenVolume;  // то же для полосы демонстрации
+    QSet<quint32> m_bots;               // участники-программы (см. pushBots)
+    void pushBots();                    // список ботов -> воркеру
+    void pushDemand();                  // спрос на наш звук -> воркеру
 };

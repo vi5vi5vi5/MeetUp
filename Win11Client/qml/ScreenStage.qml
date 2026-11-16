@@ -171,7 +171,9 @@ Item {
         Text {
             visible: !root.live && !root.locked && !root.poppedOut
             anchors.centerIn: parent
-            text: "Демонстрация начинается…"
+            text: (!root.isSelf && !AV.recvScreens)
+                  ? "Приём демонстраций выключен в настройках"
+                  : "Демонстрация начинается…"
             color: Theme.textMuted
             font.family: Theme.uiFont
             font.pixelSize: Theme.textSm

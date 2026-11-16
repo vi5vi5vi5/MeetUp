@@ -20,7 +20,7 @@ using Microsoft::WRL::ClassicCom;
 using Microsoft::WRL::FtmBase;
 
 static const int kRate = 48000;
-static const int kChannels = 2;        // просим стерео, отдаём моно
+static const int kChannels = 2;        // стерео — и просим, и отдаём
 static const int kFrameSamples = 960;  // 20 мс при 48 кГц
 
 // ActivateAudioInterfaceAsync отвечает не сразу — ждём завершения на событии.
@@ -171,12 +171,16 @@ void ScreenAudioCapture::run() {
         return;
     }
 
-    qInfo() << "ScreenAudioCapture: пошёл, 48000 Гц, стерео -> моно,"
+    qInfo() << "ScreenAudioCapture: пошёл, 48000 Гц, стерео,"
             << (target ? QStringLiteral("только процесс %1").arg(target)
                        : QStringLiteral("всё, кроме нас"));
 
-    QByteArray mono;                     // накопитель моно-сэмплов до целого кадра
-    mono.reserve(kFrameSamples * 2 * 4);
+    // Накопитель до целого кадра. Стерео как есть: фонограмма фильма или игры
+    // без панорамы — половина фонограммы, а сводить её в моно, если надо,
+    // умеет любой приёмник (декодер Opus делает это сам).
+    const int sampleBytes = kChannels * 2;       // один отсчёт обоих каналов
+    QByteArray acc;
+    acc.reserve(kFrameSamples * sampleBytes * 4);
 
     while (!m_stop.load()) {
         if (WaitForSingleObject(evt, 100) != WAIT_OBJECT_0) continue;
@@ -189,27 +193,22 @@ void ScreenAudioCapture::run() {
             if (FAILED(capture->GetBuffer(&data, &frames, &flags, nullptr, nullptr)))
                 break;
 
-            const int oldSize = mono.size();
-            mono.resize(oldSize + int(frames) * 2);
-            qint16* dst = reinterpret_cast<qint16*>(mono.data() + oldSize);
+            const int oldSize = acc.size();
+            acc.resize(oldSize + int(frames) * sampleBytes);
+            char* dst = acc.data() + oldSize;
 
-            if ((flags & AUDCLNT_BUFFERFLAGS_SILENT) || !data) {
-                memset(dst, 0, size_t(frames) * 2);
-            } else {
-                // Стерео -> моно полусуммой: панорама в демонстрации не нужна,
-                // а моно вдвое дешевле и в кодеке, и в сети.
-                const qint16* src = reinterpret_cast<const qint16*>(data);
-                for (UINT32 i = 0; i < frames; ++i)
-                    dst[i] = qint16((qint32(src[i * 2]) + src[i * 2 + 1]) / 2);
-            }
+            if ((flags & AUDCLNT_BUFFERFLAGS_SILENT) || !data)
+                memset(dst, 0, size_t(frames) * sampleBytes);
+            else
+                memcpy(dst, data, size_t(frames) * sampleBytes);
             capture->ReleaseBuffer(frames);
         }
 
         // Режем накопленное ровно по кадрам 20 мс.
-        const int frameBytes = kFrameSamples * 2;
-        while (mono.size() >= frameBytes) {
-            emit pcmFrame(mono.left(frameBytes), QDateTime::currentMSecsSinceEpoch());
-            mono.remove(0, frameBytes);
+        const int frameBytes = kFrameSamples * sampleBytes;
+        while (acc.size() >= frameBytes) {
+            emit pcmFrame(acc.left(frameBytes), QDateTime::currentMSecsSinceEpoch());
+            acc.remove(0, frameBytes);
         }
     }
 

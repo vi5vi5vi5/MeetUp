@@ -34,6 +34,7 @@ Window {
     property bool cam: true              // камера участника включена (для "cam")
     property bool mic: true              // его микрофон — значок в чипе
     property bool speaking: false
+    property bool bot: false             // участник-программа: рамка своего цвета
     // Участник ушёл или показ закончился: окно прощается и закрывается само.
     property bool ended: false
     // Какое это окно по счёту: второе встаёт не поверх первого, а выше.
@@ -281,7 +282,7 @@ Window {
             radius: 8
             color: "transparent"
             border.width: 2
-            border.color: Theme.accent
+            border.color: win.bot ? Theme.bot : Theme.accent
             opacity: win.speaking && !win.isScreen && !win.full ? 1 : 0
             Behavior on opacity { NumberAnimation { duration: Theme.durFast } }
         }

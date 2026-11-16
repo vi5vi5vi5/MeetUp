@@ -3,6 +3,8 @@
 #include <QString>
 #include <QVariantList>
 #include <QHash>
+#include <QJsonObject>
+#include <QSet>
 #include "ChatModel.h"
 
 class ApiClient;
@@ -48,7 +50,18 @@ class SignalingClient : public QObject {
         Q_PROPERTY(bool         screenSelf   READ screenSelf   NOTIFY screenChanged)
         // Время до сервера и обратно, мс. -1 — ещё не мерили (или связи нет).
         Q_PROPERTY(int          ping         READ ping         NOTIFY pingChanged)
+        // Сервер понимает подписку на полосы (см. setRecvLanes). На сервере
+        // постарше выключенное видео прячется, но продолжает скачиваться —
+        // настройки говорят об этом человеку прямо.
+        Q_PROPERTY(bool         serverRecv   READ serverRecv   NOTIFY featuresChanged)
+        // Чьи камеры мы не получаем по личному выбору (карточка участника).
+        Q_PROPERTY(QVariantList cameraMutedIds READ cameraMutedIds NOTIFY recvChanged)
 public:
+    // Полосы подписки и спроса. Порядок — как у сервера (ClientSession::Lane):
+    // это номера битов в его масках.
+    enum RecvLane { RecvAudio = 0, RecvCamera = 1, RecvScreen = 2, RecvScreenAudio = 3,
+                    RecvLaneCount = 4 };
+
     SignalingClient(ApiClient* api, E2eCipher* cipher, ChatImages* images,
         QObject* parent = nullptr);
     ~SignalingClient() override;
@@ -73,6 +86,41 @@ public:
     qint64 screenId() const { return m_screenIds.isEmpty() ? 0 : m_screenIds.first().toLongLong(); }
     bool screenSelf() const { return m_screenIds.contains(QVariant(m_myId)); }
     int ping() const { return m_ping; }
+    bool serverRecv() const { return m_serverRecv; }
+
+    // ---- Подписка: что мы согласны принимать ----
+    //
+    // Сервер по умолчанию шлёт всё всем. Здесь мы говорим ему, какие полосы
+    // слать не надо совсем (настройки «не получать камеры / демонстрации») и
+    // чьи именно (личная громкость в ноль, «не получать камеру» в карточке
+    // участника). Состояние уезжает целиком: в join — чтобы лишнее не пришло
+    // даже на секунду, и отдельным сообщением recv — при переменах на ходу.
+    //
+    // Камеры и демонстрации целиком. Звук демонстрации уходит вместе с ней.
+    void setRecvLanes(bool cameras, bool screens);
+    // Не получать полосу конкретного участника.
+    void setRecvMuted(int lane, qint64 id, bool muted);
+    void clearRecvMuted(int lane);
+    // Принимаем ли мы сейчас эту полосу этого участника.
+    bool recvWanted(int lane, qint64 id) const {
+        return m_recvLane[lane] && !m_recvMuted[lane].contains(id);
+    }
+    QVariantList cameraMutedIds() const;
+    Q_INVOKABLE bool cameraMuted(qint64 id) const { return m_recvMuted[RecvCamera].contains(id); }
+    Q_INVOKABLE void setCameraMuted(qint64 id, bool muted) { setRecvMuted(RecvCamera, id, muted); }
+
+    // ---- Спрос: нужна ли наша полоса хоть кому-то ----
+    //
+    // Сервер сообщает (demand), когда нашу камеру, голос или экран некому
+    // принимать: мы одни в комнате, или все отключили у себя приём, или кроме
+    // нас тут только бот. Медиадвижки по этому признаку перестают кодировать и
+    // выгружать полосу. Сервер без этой возможности молчит — и мы считаем, что
+    // нужны всем, как раньше.
+    bool demand(int lane) const { return (m_demand >> lane) & 1; }
+
+    // Участники-программы (музыкальный бот, колонка): звуковому движку — чтобы
+    // не искал в их звуке речь.
+    QList<qint64> botIds() const;
 
     // Подсветить говорящего на ~450 мс (как веб). Зовёт AudioEngine по RMS,
     // не QML — поэтому не Q_INVOKABLE.
@@ -130,6 +178,9 @@ signals:
     void myIdChanged();
     void screenChanged();
     void pingChanged();
+    void featuresChanged();
+    void recvChanged();      // подписка изменилась (полосы или личные списки)
+    void demandChanged();    // спрос на наши полосы изменился
     void screenBusy();       // слот занят другим — показать уведомление
     // Сервер сообщает: наш поток не лезет в канал кому-то из получателей
     // (screen — полоса демонстрации, иначе камера). Свою исходящую очередь мы
@@ -168,6 +219,10 @@ private:
     void setPing(int ms);
     void sendPing();                    // {"type":"ping"} — сервер вернёт t как есть
     void sendJson(const QJsonObject& msg);
+    QJsonObject recvJson() const;       // подписка целиком — для join и recv
+    void scheduleRecv();                // подписка изменилась: сказать серверу
+    void sendRecv();
+    void setDemand(quint8 mask);
     void rebuildSpeaking();             // m_speakingUntil -> m_speakingIds
     void sweepSpeaking();               // снять подсветку с отговоривших
     ChatModel::Row makeMessage(qint64 senderId, const QString& senderName,
@@ -188,6 +243,15 @@ private:
     QTimer* m_reconnectTimer = nullptr;
     QTimer* m_waitTimer = nullptr;      // room_offline: повтор join
     QTimer* m_pingTimer = nullptr;      // замер RTT раз в 4 с, как у веба
+    // Подписку шлём с задержкой: ползунок громкости проезжает через ноль и
+    // обратно за доли секунды, и дёргать сервер на каждое движение незачем.
+    QTimer* m_recvTimer = nullptr;
+
+    bool m_recvLane[RecvLaneCount] = { true, true, true, true };
+    QSet<qint64> m_recvMuted[RecvLaneCount];
+    QJsonObject m_recvSent;             // что сервер знает о нашей подписке
+    bool m_serverRecv = false;          // сервер понимает подписку
+    quint8 m_demand = 0x0F;             // спрос на наши полосы (бит = RecvLane)
 
     QString m_roomCode, m_name, m_roomPass;
     qint64  m_myId = 0;                      // sender_id (у аккаунта > 2^31 -> qint64!)
@@ -202,7 +266,7 @@ private:
     QString m_phase = "connecting";
     QString m_errorText, m_roomTitle;
     bool    m_reconnecting = false;
-    QVariantList m_participants;             // список {id,name,mic,cam,isSelf,speaking,avatarUrl}
+    QVariantList m_participants;             // список {id,name,mic,cam,isSelf,speaking,avatarUrl,bot}
 
     ChatModel m_chat;          // лента: строки вставляются, а не подменяются
 

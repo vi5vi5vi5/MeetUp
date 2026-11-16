@@ -902,6 +902,7 @@ Item {
                     Text {
                         Layout.fillWidth: true
                         text: modelData.name + (modelData.isSelf ? "  · вы" : "")
+                              + (modelData.bot === true ? "  · бот" : "")
                         elide: Text.ElideRight
                         color: Theme.text
                         font.family: Theme.uiFont
@@ -912,7 +913,8 @@ Item {
                         name: partRow.micLive ? "mic" : "mic-off"
                         size: 16
                         color: !partRow.micLive ? Theme.danger
-                             : partRow.speaking ? Theme.accentInk : Theme.textMuted
+                             : partRow.speaking ? (modelData.bot === true ? Theme.botInk : Theme.accentInk)
+                             : Theme.textMuted
                         Behavior on color { ColorAnimation { duration: Theme.durFast } }
                     }
                 }
@@ -1023,6 +1025,7 @@ Item {
                     name: modelData.name
                     isSelf: modelData.isSelf
                     speaking: Conf.speakingIds.indexOf(modelData.id) >= 0
+                    bot: modelData.bot === true
                     mic: modelData.isSelf ? root.micOn : modelData.mic
                     cam: modelData.isSelf ? root.camOn : modelData.cam
                     avatar: modelData.isSelf ? Auth.avatarUrl : (modelData.avatarUrl || "")
@@ -1089,6 +1092,7 @@ Item {
                             name: modelData.name
                             isSelf: modelData.isSelf
                             speaking: Conf.speakingIds.indexOf(modelData.id) >= 0
+                            bot: modelData.bot === true
                             mic: modelData.isSelf ? root.micOn : modelData.mic
                             cam: modelData.isSelf ? root.camOn : modelData.cam
                             avatar: modelData.isSelf ? Auth.avatarUrl : (modelData.avatarUrl || "")
@@ -1533,6 +1537,7 @@ Item {
             cam: person ? person.cam : false
             mic: person ? person.mic : true
             speaking: Conf.speakingIds.indexOf(ppid) >= 0
+            bot: person ? person.bot === true : false
             // Демонстрация кончилась, человек вышел — окно прощается и
             // закрывается само (см. PipWindow.ended).
             ended: pkind === "screen" ? root.screenIds.indexOf(ppid) < 0 : person === null

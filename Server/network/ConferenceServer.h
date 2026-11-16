@@ -53,6 +53,15 @@ private:
     void handleChat(ClientSession *session, const QJsonObject &msg);
     void handleState(ClientSession *session, const QJsonObject &msg);
     void handleScreen(ClientSession *session, const QJsonObject &msg);
+    void handleRecv(ClientSession *session, const QJsonObject &msg);
+    // Разобрать подписку (поле recv в join или сообщение recv целиком) и
+    // записать в сессию. Отсутствующее поле — «слать»: сообщение несёт
+    // состояние целиком, а не поправку к прежнему.
+    static void applyRecv(ClientSession *session, const QJsonObject &recv);
+    // Пересчитать спрос на полосы каждого участника комнаты и сказать тем, у
+    // кого он изменился (сообщение demand). Зовётся после входа, выхода и
+    // смены чьей-либо подписки.
+    void updateDemand(ConferenceRoom *room);
     void sendError(ClientSession *session, const QString &reason);
 
     // Выгнать из комнаты участника с тем же id (повторный вход с аккаунта:
@@ -87,6 +96,12 @@ private:
     // успевает забирать (см. ConferenceRoom::broadcastBinary): пропущенный
     // кадр он починит просьбой об опорном, а звук чинить нечем.
     static constexpr quint8 kMsgVideoJpeg = 1;
+    static constexpr quint8 kMsgAudioPcm = 2;
+    static constexpr quint8 kMsgAudioCoded = 4;
+    // Потолок поимённого списка в подписке — на полосу. Больше, чем людей в
+    // любой разумной комнате, и достаточно мало, чтобы списком нельзя было
+    // занять память сервера.
+    static constexpr int kMaxRecvMuted = 512;
     static constexpr quint8 kMsgVideoCoded = 3;
     // Просьба об опорном кадре — сервер шлёт её отправителю сам, когда
     // получатель, которому поток прерывали, догнал (см. onBinary).

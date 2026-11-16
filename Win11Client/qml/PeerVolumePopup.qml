@@ -20,6 +20,8 @@ Item {
     // ещё не вынесена. Решает экран — он знает и то, и другое.
     property bool canPopOut: false
     signal popOutRequested(var id)
+    // Камеру этого участника мы попросили сервер нам не слать.
+    readonly property bool camMuted: Conf.cameraMutedIds.indexOf(root.pid) >= 0
 
     anchors.fill: parent
     visible: open
@@ -125,10 +127,34 @@ Item {
             Text {
                 width: parent.width
                 wrapMode: Text.WordWrap
-                text: "Слышно только вам. Сбрасывается при выходе из комнаты."
+                text: "Слышно только вам. На нуле звук участника не скачивается вовсе. "
+                    + "Сбрасывается при выходе из комнаты."
                 color: Theme.textFaint
                 font.family: Theme.uiFont
                 font.pixelSize: Theme.text2xs
+            }
+
+            // Не получать камеру именно этого человека: его картинка перестаёт
+            // скачиваться, остальные идут как шли. Для всех разом — настройки.
+            Rectangle {
+                width: parent.width
+                height: 1
+                color: Theme.border
+            }
+            Row {
+                spacing: 8
+                AppIcon {
+                    anchors.verticalCenter: parent.verticalCenter
+                    name: "video"
+                    size: 14
+                    color: root.camMuted ? Theme.textMuted : Theme.accentInk
+                }
+                TextLink {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: root.camMuted ? "Снова получать камеру" : "Не получать камеру"
+                    font.weight: Font.DemiBold
+                    onClicked: Conf.setCameraMuted(root.pid, !root.camMuted)
+                }
             }
 
             // «Картинка в картинке» — отсюда же: карточку открывают на

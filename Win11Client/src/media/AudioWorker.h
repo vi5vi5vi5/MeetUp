@@ -5,6 +5,7 @@
 #include <QHash>
 #include <QList>
 #include <QMutex>
+#include <QSet>
 #include <memory>
 #include "SpeechGate.h"
 
@@ -87,6 +88,12 @@ public slots:
     // громкость его демонстрации — разные величины.
     void setScreenPeerGain(qint64 id, qreal gain);
     void clearPeerGains();
+    // Нужен ли наш звук хоть кому-то (см. SignalingClient::demand). Нет —
+    // захват и индикаторы живут, а кодер и сеть отдыхают.
+    void setDemand(bool voice, bool screenAudio);
+    // Участники-программы: в их звуке речь не ищем — музыка зажигала бы
+    // детектор как попало. Рамку им зажигает сам факт звука.
+    void setBots(const QSet<quint32>& ids);
 
     void onFrame(const QByteArray& frame);   // входящий кадр v2 (полоса звука)
     void resetPeers();                       // join_ok/выход: буферы — мусор
@@ -116,7 +123,7 @@ private:
     // Приёмная сторона одного участника: декодер + джиттер-буфер.
     struct Peer {
         OpusDecoder* dec = nullptr;
-        QList<QByteArray> queue;    // декодированные кадры по 1920 байт
+        QList<QByteArray> queue;    // декодированные кадры: 20 мс стерео, 3840 байт
         bool playing = false;       // предбуфер пройден
         qint64 lastTs = 0;          // метка последнего принятого чанка
         qint64 lastTsAt = 0;        // когда он к нам пришёл (локальные мс)
@@ -148,7 +155,10 @@ private:
     void onCaptured();                          // микрофон принёс сэмплы
     void onScreenPcm(const QByteArray& pcm, qint64 wallMs);
     void pump();                                // насос: подкормить синк миксом
-    QByteArray mixOneFrame();                   // один кадр микса всех участников
+    // Один кадр микса всех участников в формате вывода (m_outCh каналов).
+    // Попутно кладёт в monoRef его моно-сведение — опорный сигнал эхоподавителю.
+    QByteArray mixOneFrame(QByteArray* monoRef);
+    int outFrameBytes() const;                  // байт в кадре 20 мс на выводе
     // perPeer — учитывать ли личную громкость отправителя (у голосов да, у
     // полосы демонстрации нет: там своя ручка).
     // perPeer — карта личных множителей полосы (nullptr, если их нет).
@@ -171,6 +181,10 @@ private:
     bool m_wantAgc = true;              // то же для автоусиления
     bool m_wantAec = true;              // …и для эхоподавления
     bool m_outputMuted = false;
+    bool m_demandVoice = true;          // наш голос кому-то нужен
+    bool m_demandScrAudio = true;       // …и звук нашей демонстрации
+    QSet<quint32> m_bots;               // участники-программы
+    int  m_outCh = 2;                   // каналов на выводе: 2, а не умеет — 1
     int  m_bitrate = 32000;
     qreal m_volGain = 1.0, m_sensGain = 1.0;
 

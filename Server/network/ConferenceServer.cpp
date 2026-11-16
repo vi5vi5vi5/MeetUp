@@ -142,6 +142,8 @@ void ConferenceServer::onText(ClientSession *session, const QString &text)
         handleState(session, msg);
     else if (type == QLatin1String("screen"))
         handleScreen(session, msg);
+    else if (type == QLatin1String("recv"))
+        handleRecv(session, msg);
     else if (type == QLatin1String("ping"))
         // Замер задержки: клиент шлёт свою метку времени, сервер возвращает
         // её как есть — RTT считается на клиенте.
@@ -189,6 +191,16 @@ void ConferenceServer::handleJoin(ClientSession *session, const QJsonObject &msg
         session->setMicOn(msg.value(QStringLiteral("mic")).toBool(session->micOn()));
     if (msg.contains(QStringLiteral("cam")))
         session->setCamOn(msg.value(QStringLiteral("cam")).toBool(session->camOn()));
+
+    // Подписка прямо в join: иначе между join_ok и отдельным сообщением клиент
+    // успел бы получить пачку кадров, от которых собирался отказаться, — а
+    // для колонки на слабом Wi-Fi это и есть весь смысл подписки.
+    if (msg.value(QStringLiteral("recv")).isObject())
+        applyRecv(session, msg.value(QStringLiteral("recv")).toObject());
+    // Кто это. Пока известен один вид — "bot"; прочее молча не принимаем,
+    // чтобы завтрашнее значение не стало сегодняшней пометкой у всех.
+    if (msg.value(QStringLiteral("kind")).toString() == QLatin1String("bot"))
+        session->setKind(QStringLiteral("bot"));
 
     // Alias-ссылка ведёт в личную комнату, но правила входа у неё свои:
     // кастомный пароль, список допущенных логинов, лимит использований.
@@ -292,6 +304,11 @@ void ConferenceServer::handleJoin(ClientSession *session, const QJsonObject &msg
         {"sender_id", qint64(session->id())},
         {"participants", room->participantsJson()},
         {"history", room->historyJson()},
+        // Что этот сервер умеет сверх базового протокола. Клиенту это нужно,
+        // чтобы не обещать человеку экономию канала на сервере, который
+        // подписку просто не поймёт.
+        {"features", QJsonArray{QStringLiteral("recv"), QStringLiteral("demand"),
+                                QStringLiteral("kind")}},
     };
     if (!roomTitle.isEmpty())
         joinOk.insert(QStringLiteral("room_title"), roomTitle);
@@ -316,6 +333,8 @@ void ConferenceServer::handleJoin(ClientSession *session, const QJsonObject &msg
         {"mic", session->micOn()},
         {"cam", session->camOn()},
     };
+    if (!session->kind().isEmpty())
+        joined.insert(QStringLiteral("kind"), session->kind());
     if (session->userId() >= 0) {
         // Аватарка авторизованного: клиент строит URL по user_id и версии.
         joined.insert(QStringLiteral("user_id"), session->userId());
@@ -323,6 +342,10 @@ void ConferenceServer::handleJoin(ClientSession *session, const QJsonObject &msg
             joined.insert(QStringLiteral("avatar"), session->avatarVer());
     }
     room->broadcastJson(joined, session);
+
+    // Спрос: вошедшему — нужен ли он кому-нибудь (в пустой комнате — нет),
+    // остальным — если он первый, кто готов их слушать и смотреть.
+    updateDemand(room);
 
     qInfo().noquote() << QStringLiteral("join: %1 (id=%2) -> room '%3', participants: %4")
                              .arg(name).arg(session->id()).arg(roomCode)
@@ -454,6 +477,80 @@ void ConferenceServer::handleScreen(ClientSession *session, const QJsonObject &m
     });
 }
 
+// Подписка на полосы (см. ClientSession::wants). Сообщение несёт состояние
+// целиком: {"type":"recv","audio":true,"camera":false,"screen":true,
+// "screen_audio":true,"mute":{"audio":[7],"camera":[7,9]}}.
+void ConferenceServer::handleRecv(ClientSession *session, const QJsonObject &msg)
+{
+    ConferenceRoom *room = session->room();
+    if (!room) {
+        sendError(session, QStringLiteral("not_in_room"));
+        return;
+    }
+    applyRecv(session, msg);
+    // Вновь включённое видео начнётся с опорного кадра само: пока полоса была
+    // выключена, broadcastVideo держал поток помеченным как прерванный.
+    updateDemand(room);
+}
+
+void ConferenceServer::applyRecv(ClientSession *session, const QJsonObject &recv)
+{
+    static const QLatin1String kNames[ClientSession::LaneCount] = {
+        QLatin1String("audio"), QLatin1String("camera"),
+        QLatin1String("screen"), QLatin1String("screen_audio"),
+    };
+    const QJsonObject mute = recv.value(QLatin1String("mute")).toObject();
+    quint8 mask = 0;
+    QSet<quint32> muted[ClientSession::LaneCount];
+    for (int i = 0; i < ClientSession::LaneCount; ++i) {
+        if (recv.value(kNames[i]).toBool(true))
+            mask |= quint8(1 << i);
+        const QJsonArray ids = mute.value(kNames[i]).toArray();
+        for (const QJsonValue &v : ids) {
+            if (muted[i].size() >= kMaxRecvMuted)
+                break;
+            // id аккаунтов живут выше 2^31 — через double, не через toInt.
+            const double d = v.toDouble(-1);
+            if (d >= 1 && d <= 4294967295.0)
+                muted[i].insert(quint32(d));
+        }
+    }
+    session->setRecv(mask, muted);
+}
+
+// Спрос на полосы отправителя: нужна ли его камера (звук, экран) хоть кому-то.
+//
+// Отправитель без этого знания кодирует и выгружает поток, который сервер тут
+// же выбрасывает: один в комнате, или все собеседники отключили приём камер,
+// или в комнате кроме него только бот. Сказать ему об этом может только
+// сервер — чужих подписок клиент не видит. Клиент, не знающий сообщения
+// demand, его пропустит и продолжит слать, как раньше.
+void ConferenceServer::updateDemand(ConferenceRoom *room)
+{
+    for (ClientSession *s : room->sessions()) {
+        quint8 mask = 0;
+        for (ClientSession *r : room->sessions()) {
+            if (r == s)
+                continue;
+            for (int i = 0; i < ClientSession::LaneCount; ++i)
+                if (r->wants(ClientSession::Lane(i), s->id()))
+                    mask |= quint8(1 << i);
+            if (mask == ClientSession::kAllLanes)
+                break;
+        }
+        if (mask == s->demandMask())
+            continue;
+        s->setDemandMask(mask);
+        s->sendJson(QJsonObject{
+            {"type", "demand"},
+            {"audio", bool(mask & (1 << ClientSession::LaneAudio))},
+            {"camera", bool(mask & (1 << ClientSession::LaneCamera))},
+            {"screen", bool(mask & (1 << ClientSession::LaneScreen))},
+            {"screen_audio", bool(mask & (1 << ClientSession::LaneScreenAudio))},
+        });
+    }
+}
+
 void ConferenceServer::onBinary(ClientSession *session, const QByteArray &data)
 {
     ConferenceRoom *room = session->room();
@@ -487,12 +584,18 @@ void ConferenceServer::onBinary(ClientSession *session, const QByteArray &data)
     out.append(char((id >> 24) & 0xFF));
     out.append(data.mid(1));                // flags(1) + codec(1) + timestamp_ms(8) + payload
 
-    // Звук и служебные кадры (просьба об опорном, жалоба на кодек) идут всем
-    // и всегда; видео — только тем, кто поспевает.
+    // Служебные кадры (просьба об опорном, жалоба на кодек) идут всем и
+    // всегда; звук — всем, кто на него подписан; видео — тем из подписанных,
+    // кто поспевает.
     const bool screen = (type == kMsgScreenCoded || type == kMsgScreenJpeg);
     const bool video = screen || type == kMsgVideoCoded || type == kMsgVideoJpeg;
     if (!video) {
-        room->broadcastBinary(out, session);
+        if (type == kMsgAudioCoded || type == kMsgAudioPcm)
+            room->broadcastAudio(out, session, ClientSession::LaneAudio);
+        else if (type == kMsgScreenAudio)
+            room->broadcastAudio(out, session, ClientSession::LaneScreenAudio);
+        else
+            room->broadcastBinary(out, session);
         return;
     }
 
@@ -546,6 +649,8 @@ void ConferenceServer::onDisconnected(ClientSession *session)
                 {"id", qint64(session->id())},
                 {"on", false},
             });
+        // Ушедший мог быть последним, кто кого-то слушал или смотрел.
+        updateDemand(room);
         // Опустевшую комнату не удаляем сразу: participants могли отвалиться
         // по сети и вернуться. Брошенные комнаты собирает purgeIdleRooms().
     }

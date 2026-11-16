@@ -222,6 +222,16 @@ VideoEngine::VideoEngine(SignalingClient* conf, MediaSettings* settings,
     // Новичок в комнате не должен ждать опорный кадр до 3 с (§4.2).
     connect(conf, &SignalingClient::participantJoined, this,
             [this](qint64) { forceKeyframeAll(); });
+    // Приём: какие полосы просить у сервера, решают настройки; мы — посредник,
+    // потому что только у нас в руках и настройки, и соединение.
+    auto pushRecv = [this] {
+        m_conf->setRecvLanes(m_settings->recvCameras(), m_settings->recvScreens());
+    };
+    connect(settings, &MediaSettings::recvCamerasChanged, this, pushRecv);
+    connect(settings, &MediaSettings::recvScreensChanged, this, pushRecv);
+    pushRecv();
+    connect(conf, &SignalingClient::recvChanged,   this, &VideoEngine::onRecvChanged);
+    connect(conf, &SignalingClient::demandChanged, this, &VideoEngine::onDemandChanged);
     // Смена камеры или пресета качества — перезапуск захвата на лету.
     connect(settings, &MediaSettings::camIdChanged,      this, &VideoEngine::restartCapture);
     connect(settings, &MediaSettings::camQualityChanged, this, &VideoEngine::restartCapture);
@@ -635,6 +645,41 @@ void VideoEngine::dropPeer(QHash<quint32, Peer>& peers, quint32 id, bool screen)
     QMetaObject::invokeMethod(w, [w, id] { w->dropPeer(id); }, Qt::QueuedConnection);
 }
 
+// Отказались от полосы (целиком или от конкретного участника) — его картинка
+// гаснет немедленно, плитка возвращается к аватарке. Вернули — сервер начнёт
+// поток с опорного кадра сам, а на сервере без подписки его попросит воркер.
+void VideoEngine::onRecvChanged() {
+    auto apply = [this](QHash<quint32, Peer>& peers, bool screen) {
+        const int lane = screen ? SignalingClient::RecvScreen : SignalingClient::RecvCamera;
+        for (auto it = peers.begin(); it != peers.end(); ++it) {
+            Peer& p = it.value();
+            const bool wanted = m_conf->recvWanted(lane, qint64(it.key()));
+            // Воркеру — тоже: сервер постарше продолжит слать, и декодировать
+            // то, что мы не покажем, незачем.
+            if (p.target()) tellWanted(screen, it.key(), wanted);
+            if (wanted || !p.active) continue;
+            p.active = false;
+            p.holdQ.clear();
+            if (screen) emit screenVideoChanged(qint64(it.key()), false);
+            else        emit videoChanged(qint64(it.key()), false);
+        }
+    };
+    apply(m_peers, false);
+    apply(m_screenPeers, true);
+}
+
+// Полосу снова есть кому смотреть — первым кадром обязан уйти опорный: все,
+// кто её ждёт, начинают с пустого места. Мимо ограничителя forceKeyframe —
+// это не чья-то просьба, которую можно заспамить, а наш собственный старт.
+void VideoEngine::onDemandChanged() {
+    const bool cam = m_conf->demand(SignalingClient::RecvCamera);
+    const bool scr = m_conf->demand(SignalingClient::RecvScreen);
+    if (cam && !m_demandCam) m_keyNext = true;
+    if (scr && !m_demandScr) m_scrKeyNext = true;
+    m_demandCam = cam;
+    m_demandScr = scr;
+}
+
 void VideoEngine::onParticipantLeft(qint64 id) {
     dropPeer(m_peers, quint32(id), false);
     dropPeer(m_screenPeers, quint32(id), true);
@@ -915,6 +960,11 @@ void VideoEngine::onDecoded(QHash<quint32, Peer>& peers, quint32 sender,
                             const QVideoFrame& vf, qint64 tsMs, bool screen) {
     Peer& p = peers[sender];
     if (!p.target()) return;           // плитка исчезла, пока кадр ехал
+    // От полосы отказались, а кадр ещё ехал (или сервер подписку не понимает и
+    // шлёт дальше) — не рисуем: иначе плитка ожила бы на один кадр.
+    if (!m_conf->recvWanted(screen ? SignalingClient::RecvScreen
+                                   : SignalingClient::RecvCamera, qint64(sender)))
+        return;
 
     // Синхронизация со звуком: он доходит до ушей позже картинки (джиттер-буфер
     // плюс буфер звуковой карты), поэтому кадр, обогнавший свой звук,
@@ -1138,6 +1188,8 @@ void VideoEngine::onCamFrame(const QVideoFrame& frame) {
     // Тумблер камеры выключен, а захват идёт — значит открыт предпросмотр в
     // настройках. Кадр остаётся на этом компьютере: ни кодирования, ни сети.
     if (!m_live || !m_camOn) return;
+    // Камеру некому смотреть (см. m_demandCam): превью выше живёт, в сеть — ничего.
+    if (!m_demandCam) return;
     const MediaSettings::CamPreset q = m_settings->camPreset();
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     const qint64 period = qMax<qint64>(1, 1000 / q.fps);
@@ -1712,6 +1764,7 @@ void VideoEngine::sendScreenFrame(const QVideoFrame& frame) {
     const qint64 period = qMax<qint64>(1, 1000 / q.fps);
 
     if (!m_live) return;
+    if (!m_demandScr) return;          // демонстрацию некому смотреть
     if (now < m_scrNextDueMs) return;                           // ещё рано
     m_stats->noteTxAttempt(true);
 

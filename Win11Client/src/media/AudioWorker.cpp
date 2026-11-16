@@ -22,11 +22,20 @@
 #  include <objbase.h>     // CoInitializeEx: WIN32_LEAN_AND_MEAN его отрезает
 #endif
 
-// Формат конференции — как у веба: 48 кГц, моно, Int16.
+// Формат конференции: 48 кГц, Int16. Микрофон — моно (голос), приём и вывод —
+// стерео: моно это или стерео, записано в самом пакете Opus, и декодер на два
+// канала понимает оба (моно раздваивает сам). Поэтому музыкальный бот и звук
+// демонстрации приходят с панорамой, а голоса — как раньше, по центру.
 
 static const int kRate = 48000;
 static const int kFrameSamples = 960;               // 20 мс при 48 кГц
-static const int kFrameBytes = kFrameSamples * 2;   // Int16 = 2 байта/сэмпл
+static const int kFrameBytes = kFrameSamples * 2;   // моно: Int16 = 2 байта/сэмпл
+static const int kRxChannels = 2;                   // всё принятое декодируем в стерео
+static const int kRxSamples = kFrameSamples * kRxChannels;  // сэмплов в принятом кадре
+static const int kRxFrameBytes = kFrameBytes * kRxChannels;
+// Битрейт звука демонстрации. Было 64 кбит/с на моно; стерео-музыке этого
+// мало — на 128 Opus уже неотличим от исходника на бытовой технике.
+static const int kScreenAudioBitrate = 128000;
 static const int kFrameMs = 20;                     // длительность кадра
 // Сколько звука держим в QAudioSink. Наливать его «до упора» нельзя: полный
 // буфер — это чистая задержка, разговор уезжает на четверть секунды.
@@ -63,10 +72,10 @@ static void applyGain(opus_int16* s, int n, qreal g) {
         s[i] = opus_int16(qBound<qint32>(-32768, qint32(s[i] * g), 32767));
 }
 
-static QAudioFormat confFormat() {
+static QAudioFormat confFormat(int channels = 1) {
     QAudioFormat f;
     f.setSampleRate(kRate);
-    f.setChannelCount(1);
+    f.setChannelCount(channels);
     f.setSampleFormat(QAudioFormat::Int16);
     return f;
 }
@@ -255,6 +264,13 @@ void AudioWorker::setScreenPeerGain(qint64 id, qreal gain) {
 
 void AudioWorker::clearPeerGains() { m_peerGain.clear(); m_scrPeerGain.clear(); }
 
+void AudioWorker::setDemand(bool voice, bool screenAudio) {
+    m_demandVoice = voice;
+    m_demandScrAudio = screenAudio;
+}
+
+void AudioWorker::setBots(const QSet<quint32>& ids) { m_bots = ids; }
+
 // ---------- захват микрофона ----------
 
 void AudioWorker::startCapture() {
@@ -428,6 +444,17 @@ void AudioWorker::onCaptured() {
                            m_aec->farActive(), m_aec->driftPpm());
         }
 
+        // Слушать нас некому (одни в комнате, или все отключили приём) —
+        // кадр не кодируем и не шлём: сервер всё равно его выбросит. Всё, что
+        // выше, отработало: полоска уровня и своя рамка «говорит» живут, а
+        // шумодав и автоусиление не теряют нить к моменту, когда слушатель
+        // появится. Часы меток идут дальше, будто кадр ушёл.
+        if (!m_demandVoice) {
+            m_pcm.remove(0, kFrameBytes);
+            m_audioClockMs += kFrameMs;
+            continue;
+        }
+
         const int bytes = opus_encode(m_enc, samples, kFrameSamples,
             packet, int(sizeof(packet)));
         m_pcm.remove(0, kFrameBytes);
@@ -460,15 +487,16 @@ void AudioWorker::onCaptured() {
 void AudioWorker::startScreenAudio() {
     int err = 0;
     // Не VOIP: здесь музыка и видео, а не речь. OPUS_APPLICATION_AUDIO с
-    // сигналом «музыка» и вдвое большим битрейтом — иначе фонограмма
-    // превращается в кашу, ради которой всё и затевалось.
-    m_scrEnc = opus_encoder_create(kRate, 1, OPUS_APPLICATION_AUDIO, &err);
+    // сигналом «музыка» и большим битрейтом — иначе фонограмма превращается в
+    // кашу, ради которой всё и затевалось. Стерео: приёмник, который умеет
+    // только моно, сведёт его сам — так устроен декодер Opus.
+    m_scrEnc = opus_encoder_create(kRate, kRxChannels, OPUS_APPLICATION_AUDIO, &err);
     if (err != OPUS_OK || !m_scrEnc) {
         qWarning() << "AudioWorker: opus_encoder_create (экран) =" << err;
         m_scrEnc = nullptr;
         return;
     }
-    opus_encoder_ctl(m_scrEnc, OPUS_SET_BITRATE(64000));
+    opus_encoder_ctl(m_scrEnc, OPUS_SET_BITRATE(kScreenAudioBitrate));
     opus_encoder_ctl(m_scrEnc, OPUS_SET_SIGNAL(OPUS_SIGNAL_MUSIC));
     m_scrClockMs = 0;
     // Цель задаём ДО запуска: она читается при активации клиента WASAPI.
@@ -485,9 +513,12 @@ void AudioWorker::stopScreenAudio() {
     m_scrClockMs = 0;
 }
 
-// Готовый кадр 20 мс от захвата (он уже свёл стерео в моно и нарезал по 960).
+// Готовый кадр 20 мс от захвата: стерео, уже нарезан по 960 отсчётов.
 void AudioWorker::onScreenPcm(const QByteArray& pcm, qint64 wallMs) {
-    if (!m_scrEnc || pcm.size() != kFrameBytes) return;
+    if (!m_scrEnc || pcm.size() != kRxFrameBytes) return;
+    // Фонограмму никто не принимает (см. onCaptured про m_demandVoice). Часы
+    // этой полосы подтянутся к стенным сами, когда кадры пойдут снова.
+    if (!m_demandScrAudio) return;
 
     // Отправляем как есть, ничего не приглушая: громкость этой полосы крутит
     // КАЖДЫЙ слушатель у себя (screenVolume, см. mixInto). Пока ручка была
@@ -532,10 +563,13 @@ void AudioWorker::setScreenLive(bool on) {
 void AudioWorker::startPlayback() {
     if (m_outDev.isNull()) { qWarning() << "AudioWorker: устройств вывода нет"; return; }
 
-    m_sink = new QAudioSink(m_outDev, confFormat(), this);
+    // Стерео, если устройство его умеет (в shared-режиме Windows умеет почти
+    // всегда); иначе сводим в моно сами, в mixOneFrame.
+    m_outCh = m_outDev.isFormatSupported(confFormat(2)) ? 2 : 1;
+    m_sink = new QAudioSink(m_outDev, confFormat(m_outCh), this);
     // Потолок задержки вывода ~200 мс (10 кадров). Больше — эхо-канал
     // разговора «на секунду позже»; меньше — хрупко к загрузке системы.
-    m_sink->setBufferSize(kFrameBytes * 10);
+    m_sink->setBufferSize(outFrameBytes() * 10);
     m_out = m_sink->start();          // push-режим: мы пишем, синк играет
     m_pumpTimer->start();
 }
@@ -627,11 +661,12 @@ void AudioWorker::onFrame(const QByteArray& d) {
 
     if (!p.dec) {
         int err = 0;
-        p.dec = opus_decoder_create(kRate, 1, &err);
+        p.dec = opus_decoder_create(kRate, kRxChannels, &err);
         if (err != OPUS_OK) { peers.remove(f.sender); return; }
     }
 
-    QByteArray chunk(kFrameBytes, 0);
+    // Счёт opus_decode — в отсчётах НА КАНАЛ: 960 и для моно, и для стерео.
+    QByteArray chunk(kRxFrameBytes, 0);
     const int samples = opus_decode(p.dec,
         reinterpret_cast<const unsigned char*>(f.payload.constData()),
         f.payload.size(),
@@ -653,15 +688,23 @@ void AudioWorker::onFrame(const QByteArray& d) {
         const qint16* s = reinterpret_cast<const qint16*>(chunk.constData());
         double sum = 0; int n = 0;
         for (int i = 0; i < kFrameSamples; i += 16) {
-            const double v = s[i] / 32768.0;
+            // Полусумма каналов: у голоса они равны, у стерео-музыки один
+            // канал может молчать, пока играет другой.
+            const double v = (qint32(s[i * 2]) + s[i * 2 + 1]) / 65536.0;
             sum += v * v; ++n;
         }
+        const qreal rms = n ? qSqrt(sum / n) : 0;
         // Кадр в пару байт — это Opus, ужавший молчание (DTX): вердикт самого
         // отправителя о собственном сигнале, и он вернее любого измерения на
         // нашей стороне. Полку при этом кормим дальше — распакованный кадр
         // несёт комфортный шум, то есть ровно уровень его комнаты.
         const bool dtx = f.payload.size() <= 2;
-        const bool speech = n && p.gate.feed(qSqrt(sum / n)) && !dtx;
+        // У бота речи нет — есть музыка, и детектор «громче своей же полки» на
+        // ней врёт: ровный трек сам становится полкой, и рамка гаснет посреди
+        // песни. Поэтому вопрос проще: звучит или нет (порог около −50 дБ).
+        const bool speech = m_bots.contains(f.sender)
+            ? (rms > 0.003 && !dtx)
+            : (n && p.gate.feed(rms) && !dtx);
         if (dtx) p.gate.reset();
         // Окно подсветки — 450 мс, поэтому дёргать GUI чаще, чем раз в 150 мс,
         // смысла нет (а кадров приходит полсотни в секунду).
@@ -695,36 +738,44 @@ void AudioWorker::onFrame(const QByteArray& d) {
 int AudioWorker::sinkQueuedMs() const {
     if (!m_sink) return 0;
     const int queued = m_sink->bufferSize() - m_sink->bytesFree();
-    return queued > 0 ? queued / kFrameBytes * kFrameMs : 0;
+    return queued > 0 ? queued / outFrameBytes() * kFrameMs : 0;
 }
+
+int AudioWorker::outFrameBytes() const { return kFrameBytes * m_outCh; }
 
 // Каждые 10 мс: пока синк готов взять целый кадр — отдаём кадр микса.
 void AudioWorker::pump() {
     if (!m_sink || !m_out) return;
     // Доливаем не «сколько влезет», а до цели ~60 мс: всё, что лежит в синке
     // сверх этого, — задержка, которую слышно как «собеседник отвечает позже».
-    const int target = kFrameBytes * kSinkTargetFrames;
-    while (m_sink->bytesFree() >= kFrameBytes
+    const int frameBytes = outFrameBytes();
+    const int target = frameBytes * kSinkTargetFrames;
+    while (m_sink->bytesFree() >= frameBytes
            && (m_sink->bufferSize() - m_sink->bytesFree()) < target) {
-        const QByteArray frame = mixOneFrame();
+        QByteArray monoRef;
+        const QByteArray frame = mixOneFrame(m_aec ? &monoRef : nullptr);
         m_out->write(frame);
         // Ровно этот кадр — с громкостью и «общим звуком» — услышит микрофон:
         // эхоподавителю он нужен как опорный (см. EchoCanceller.h). Вместе с
         // ним отдаём остаток синка ПОСЛЕ записи: разница «записано минус
         // остаток» — это сэмплы, которые динамики уже отыграли, и по ней
         // эхоподавитель ловит дрейф часов двух устройств.
+        //
+        // Опорный сигнал — моно-сведение кадра: микрофон один, и эхо в нём —
+        // сумма обоих динамиков. Остаток считаем в отсчётах, а не в сэмплах:
+        // у стерео на отсчёт уходит четыре байта.
         if (m_aec) {
-            const int queued = (m_sink->bufferSize() - m_sink->bytesFree()) / 2;
-            m_aec->playback(frame, queued);
+            const int queued = (m_sink->bufferSize() - m_sink->bytesFree()) / (2 * m_outCh);
+            m_aec->playback(monoRef, queued);
         }
     }
     publishPlayheads();
 }
 
-// Один кадр (960 сэмплов) — сумма всех «играющих» участников с клампом.
+// Один кадр (20 мс, стерео) — сумма всех «играющих» участников с клампом.
 // Никто не играет — кадр тишины (нули): динамики любят непрерывность.
-QByteArray AudioWorker::mixOneFrame() {
-    qint32 acc[kFrameSamples] = {};                   // 32 бита: сумма не переполнится
+QByteArray AudioWorker::mixOneFrame(QByteArray* monoRef) {
+    qint32 acc[kRxSamples] = {};                      // 32 бита: сумма не переполнится
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
 
     // Голоса и звук демонстраций подмешиваются одинаково — разница в том, что у
@@ -740,10 +791,21 @@ QByteArray AudioWorker::mixOneFrame() {
     // декодеры, часы звука и подсветка «говорит» продолжают жить.
     const qreal vol = m_outputMuted ? 0.0 : m_volGain;
 
-    QByteArray out(kFrameBytes, 0);
+    QByteArray out(outFrameBytes(), 0);
     qint16* o = reinterpret_cast<qint16*>(out.data());
-    for (int i = 0; i < kFrameSamples; ++i)
-        o[i] = qint16(qBound<qint32>(-32768, qint32(acc[i] * vol), 32767));  // кламп в Int16
+    qint16* ref = nullptr;
+    if (monoRef) {
+        monoRef->resize(kFrameBytes);
+        ref = reinterpret_cast<qint16*>(monoRef->data());
+    }
+    for (int i = 0; i < kFrameSamples; ++i) {
+        const qint32 l = qBound<qint32>(-32768, qint32(acc[i * 2] * vol), 32767);      // кламп в Int16
+        const qint32 r = qBound<qint32>(-32768, qint32(acc[i * 2 + 1] * vol), 32767);
+        const qint16 mono = qint16((l + r) / 2);
+        if (m_outCh == 2) { o[i * 2] = qint16(l); o[i * 2 + 1] = qint16(r); }
+        else              o[i] = mono;       // устройство без стерео — сводим сами
+        if (ref) ref[i] = mono;
+    }
     return out;
 }
 
@@ -784,7 +846,7 @@ void AudioWorker::mixInto(qint32* acc, QHash<quint32, Peer>& peers, qreal gain, 
                 p.playing = false;                     // поток и правда кончился
                 continue;
             }
-            chunk = QByteArray(kFrameBytes, 0);
+            chunk = QByteArray(kRxFrameBytes, 0);
             const int n = opus_decode(p.dec, nullptr, 0,
                 reinterpret_cast<opus_int16*>(chunk.data()), kFrameSamples, 0);
             if (n != kFrameSamples) { p.playing = false; continue; }
@@ -797,7 +859,7 @@ void AudioWorker::mixInto(qint32* acc, QHash<quint32, Peer>& peers, qreal gain, 
         }
 
         const qint16* s = reinterpret_cast<const qint16*>(chunk.constData());
-        for (int i = 0; i < kFrameSamples; ++i)
+        for (int i = 0; i < kRxSamples; ++i)
             acc[i] += qint32(s[i] * g);                // микс = сложение волн
     }
 }

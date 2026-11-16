@@ -1403,7 +1403,11 @@
             output: (ad) => playDecoded(peer, sub, isScreen, sender, ad),
             error: () => { sub.dec = null; },
           });
-          sub.dec.configure({ codec: "opus", sampleRate: AUDIO_RATE, numberOfChannels: 1 });
+          // Два канала: моно или стерео, записано в самом пакете Opus, и
+          // декодер на два канала понимает оба (моно раздваивает). Стерео шлют
+          // музыкальный бот и звук демонстрации с десктопа. Плеер у нас
+          // моно — сводим в playDecoded.
+          sub.dec.configure({ codec: "opus", sampleRate: AUDIO_RATE, numberOfChannels: 2 });
         } catch (e) { sub.dec = null; return; }
       }
       try {
@@ -1419,13 +1423,27 @@
       const adTs = ad.timestamp;   // метка чанка = Date.now() отправителя (мс)
       const f32 = new Float32Array(n);
       try {
-        // Моно: planar и interleaved совпадают; формат зависит от браузера.
-        if (ad.format === "s16" || ad.format === "s16-planar") {
-          const i16 = new Int16Array(n);
-          ad.copyTo(i16, { planeIndex: 0 });
-          for (let i = 0; i < n; i++) f32[i] = i16[i] / 32768;
+        // Формат зависит от браузера: Int16 или Float32, каналы плоскостями
+        // (planar) или вперемежку. Сводим всё в моно полусуммой.
+        const ch = ad.numberOfChannels || 1;
+        const s16 = ad.format === "s16" || ad.format === "s16-planar";
+        const planar = /planar/.test(ad.format || "");
+        const k = (s16 ? 1 / 32768 : 1) / ch;
+        const mk = (len) => (s16 ? new Int16Array(len) : new Float32Array(len));
+        if (planar || ch === 1) {
+          for (let c = 0; c < ch; c++) {
+            const b = mk(n);
+            ad.copyTo(b, { planeIndex: c });
+            for (let i = 0; i < n; i++) f32[i] += b[i] * k;
+          }
         } else {
-          ad.copyTo(f32, { planeIndex: 0 });
+          const b = mk(n * ch);
+          ad.copyTo(b, { planeIndex: 0 });
+          for (let i = 0; i < n; i++) {
+            let s = 0;
+            for (let c = 0; c < ch; c++) s += b[i * ch + c];
+            f32[i] = s * k;
+          }
         }
       } catch (e) { ad.close(); return; }
       ad.close();

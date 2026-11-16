@@ -149,4 +149,34 @@ Column {
         checked: AV.mirrorSelf
         onToggled: function (v) { AV.mirrorSelf = v }
     }
+
+    Rectangle { width: parent.width; height: 1; color: Theme.border }
+
+    // Приём. Выключенная полоса не прячется, а именно не скачивается: сервер
+    // перестаёт её слать (подписка). Отдельного человека можно отключить в его
+    // карточке — правой кнопкой по плитке.
+    SettingSwitch {
+        label: "Получать камеры участников"
+        description: "Выключите на слабом интернете: чужие камеры перестанут "
+                   + "скачиваться, вместо них останутся аватарки. Разговор и чат идут как шли."
+        checked: AV.recvCameras
+        onToggled: function (v) { AV.recvCameras = v }
+    }
+    SettingSwitch {
+        label: "Получать демонстрации экрана"
+        description: "Демонстрация — самый тяжёлый поток в комнате. Выключенная "
+                   + "не скачивается вместе со своим звуком."
+        checked: AV.recvScreens
+        onToggled: function (v) { AV.recvScreens = v }
+    }
+    Text {
+        width: parent.width
+        visible: Conf.phase === "live" && !Conf.serverRecv
+                 && (!AV.recvCameras || !AV.recvScreens)
+        wrapMode: Text.WordWrap
+        text: "Сервер этой комнаты подписку не понимает: видео скрыто, но продолжает скачиваться."
+        color: Theme.danger
+        font.family: Theme.uiFont
+        font.pixelSize: Theme.text2xs
+    }
 }

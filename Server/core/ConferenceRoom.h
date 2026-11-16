@@ -74,8 +74,12 @@ public:
 
     // Рассылка всем участникам; except (если задан) пропускается.
     void broadcastJson(const QJsonObject &obj, ClientSession *except = nullptr) const;
-    // Звук и служебные кадры: всем и всегда, они мелкие, и терять их незачем.
+    // Служебные кадры (просьба об опорном, жалоба на кодек): всем и всегда,
+    // они мелкие, и терять их незачем.
     void broadcastBinary(const QByteArray &data, ClientSession *except = nullptr) const;
+    // Звук (lane — ClientSession::Lane): всем, кто на эту полосу подписан.
+    // Отстающим тоже: звук чинить нечем, его не роняем.
+    void broadcastAudio(const QByteArray &data, ClientSession *from, int lane) const;
 
     // Что вышло из рассылки видеокадра — по этому сервер решает, о чём
     // сказать отправителю.
@@ -84,7 +88,7 @@ public:
         bool congested = false;   // кому-то кадр не ушёл: его канал уже потока
         bool needKey = false;     // кто-то догнал и ждёт опорный кадр
     };
-    // Видеокадр — каждому, кто поспевает (подробности в .cpp). screen — полоса,
+    // Видеокадр — каждому, кто подписан и поспевает (подробности в .cpp). screen — полоса,
     // keyframe — флаг опорного кадра из открытого заголовка.
     VideoRelay broadcastVideo(const QByteArray &data, ClientSession *from,
                               bool screen, bool keyframe, qint64 nowMs) const;

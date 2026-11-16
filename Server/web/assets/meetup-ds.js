@@ -531,6 +531,7 @@ function VideoTile({
   initials,
   self = false,
   speaking = false,
+  bot = false,
   muted = false,
   src,
   aspect = "16 / 11",
@@ -545,7 +546,9 @@ function VideoTile({
       borderRadius: "var(--radius-lg)",
       overflow: "hidden",
       background: self ? "linear-gradient(160deg, var(--tile-self-from), var(--tile-self-to))" : "linear-gradient(160deg, var(--tile-from), var(--tile-to))",
-      border: speaking ? "2px solid var(--accent)" : "1px solid var(--border)",
+      // У участника-программы (музыкальный бот) рамка своя, фиолетовая:
+      // «играет музыка» не должно читаться как «кто-то говорит».
+      border: speaking ? "2px solid " + (bot ? "#a78bfa" : "var(--accent)") : "1px solid var(--border)",
       fontFamily: "var(--font-ui)",
       ...style
     }

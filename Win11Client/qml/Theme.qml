@@ -49,6 +49,11 @@ QtObject {
     // для тумблеров, сегментов и активного раздела настроек.
     readonly property color accentSoft: Qt.rgba(accent.r, accent.g, accent.b, dark ? 0.16 : 0.20)
     readonly property color accentLine: Qt.rgba(accent.r, accent.g, accent.b, dark ? 0.40 : 0.48)
+    // Второй цвет системы — только для участников-программ (музыкальный бот,
+    // колонка). Рамка «звучит» у них своя: человек с первого взгляда должен
+    // отличать «кто-то говорит» от «играет музыка».
+    readonly property color bot:    "#a78bfa"
+    readonly property color botInk: dark ? "#b9a3ff" : "#6d3fd6"
 
     // ---- Semantic ----
     readonly property color danger:   dark ? "#ff5470" : "#e0225b"

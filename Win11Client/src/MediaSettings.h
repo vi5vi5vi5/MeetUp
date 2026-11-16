@@ -102,6 +102,12 @@ class MediaSettings : public QObject {
     Q_PROPERTY(int perPage READ perPage WRITE setPerPage NOTIFY perPageChanged)
     Q_PROPERTY(bool showSelf READ showSelf WRITE setShowSelf NOTIFY showSelfChanged)
     Q_PROPERTY(bool hideNoVideo READ hideNoVideo WRITE setHideNoVideo NOTIFY hideNoVideoChanged)
+    // Приём: получать ли чужие камеры и чужие демонстрации. Выключенная полоса
+    // не скачивается вовсе — сервер перестаёт её слать (подписка, см.
+    // SignalingClient::setRecvLanes). Для слабого канала: разговор остаётся, а
+    // самое тяжёлое уходит.
+    Q_PROPERTY(bool recvCameras READ recvCameras WRITE setRecvCameras NOTIFY recvCamerasChanged)
+    Q_PROPERTY(bool recvScreens READ recvScreens WRITE setRecvScreens NOTIFY recvScreensChanged)
     // «Картинка в картинке» сама: свернули MeetUp, пока идёт чужая
     // демонстрация, — она выносится в отдельное окно поверх всех и
     // возвращается, когда MeetUp развернули. По умолчанию выключено: окно,
@@ -175,6 +181,8 @@ public:
     int perPage() const { return m_perPage; }
     bool showSelf() const { return m_showSelf; }
     bool hideNoVideo() const { return m_hideNoVideo; }
+    bool recvCameras() const { return m_recvCameras; }
+    bool recvScreens() const { return m_recvScreens; }
     bool autoPip() const { return m_autoPip; }
     bool linkPreviews() const { return m_linkPreviews; }
     bool linkPreviewsE2E() const { return m_linkPreviewsE2E; }
@@ -214,6 +222,8 @@ public:
     void setLinkPreviews(bool on);
     void setLinkPreviewsE2E(bool on);
     void setHideNoVideo(bool on);
+    void setRecvCameras(bool on);
+    void setRecvScreens(bool on);
     void setKeyMic(const QString& s);
     void setKeySound(const QString& s);
     void setKeyCam(const QString& s);
@@ -277,6 +287,8 @@ signals:
     void perPageChanged();
     void showSelfChanged();
     void hideNoVideoChanged();
+    void recvCamerasChanged();
+    void recvScreensChanged();
     void autoPipChanged();
     void linkPreviewsChanged();
     void linkPreviewsE2EChanged();
@@ -318,6 +330,8 @@ private:
     int m_perPage = 9;
     bool m_showSelf = true;
     bool m_hideNoVideo = false;
+    bool m_recvCameras = true;
+    bool m_recvScreens = true;
     bool m_autoPip = false;
     bool m_linkPreviews = true;
     bool m_linkPreviewsE2E = false;

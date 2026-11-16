@@ -1420,7 +1420,7 @@
           setPhase("live");
           setPeers((msg.participants || []).map(p => ({
             id: p.id, name: p.name, mic: p.mic !== false, cam: p.cam !== false,
-            userId: p.user_id || 0, avatar: p.avatar || 0,
+            userId: p.user_id || 0, avatar: p.avatar || 0, bot: p.kind === "bot",
           })));
           // История чата: новый участник видит разговор, который шёл до него
           // (зашифрованные сообщения читаются при наличии ключа).
@@ -1453,7 +1453,7 @@
         case "participant_joined":
           setPeers(prev => prev.some(p => p.id === msg.id) ? prev : [...prev, {
             id: msg.id, name: msg.name, mic: msg.mic !== false, cam: msg.cam !== false,
-            userId: msg.user_id || 0, avatar: msg.avatar || 0,
+            userId: msg.user_id || 0, avatar: msg.avatar || 0, bot: msg.kind === "bot",
           }]);
           engine.forceKeyframe();   // новичку нужен опорный кадр, не ждать 3 с
           peerSfx("peer-join");
@@ -2499,6 +2499,7 @@
     }].concat(peers.map(p => ({
       key: "p" + p.id, id: p.id, name: p.name, self: false,
       mic: p.mic, cam: p.cam, speaking: speaking.has(p.id), hasFrame: hasFrame.has(p.id),
+      bot: !!p.bot,
       avatar: p.userId && p.avatar ? avatarUrl(p.userId, p.avatar) : null,
     })));
 
@@ -2789,7 +2790,7 @@
                       ...(pinned ? { outline: "2px solid var(--accent)", outlineOffset: -2,
                                      borderRadius: "var(--radius-lg)" } : null),
                       ...(film ? null : { minHeight: 0, ...(spanSelf ? { gridRow: "1 / 3" } : null) }) }}>
-          <VideoTile name={t.name} self={t.self} muted={!t.mic} speaking={t.speaking}
+          <VideoTile name={t.name} self={t.self} muted={!t.mic} speaking={t.speaking} bot={!!t.bot}
                      style={{ aspectRatio: "auto", height: "100%" }}>
             {(media || ava || locked) ? <>
               {media}

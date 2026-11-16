@@ -3,8 +3,13 @@
 The media pipeline (see `docs/ROADMAP.md`).
 
 - **M2 Audio** (`AudioEngine` + `AudioWorker`) — `QAudioSource` capture
-  (48 kHz mono) → libopus 20 ms frames → v2 packets; receive → libopus decode →
-  jitter buffer → mix → `QAudioSink`. All of it runs on a dedicated **audio
+  (48 kHz mono) → libopus 20 ms frames → v2 packets; receive → libopus decode
+  (always into **stereo**: the packet itself says mono or stereo, and a
+  two-channel decoder takes both) → jitter buffer → stereo mix → `QAudioSink`
+  (stereo, or a mono downmix if the device has no stereo). Screen audio is
+  captured and sent in stereo. Nothing is encoded or sent for a lane no one
+  receives (server `demand`), and a peer whose volume is at zero is not
+  downloaded at all (`recv` subscription). All of it runs on a dedicated **audio
   thread** (`AudioWorker`), fed straight from the socket thread; `AudioEngine`
   stays on the GUI thread and only decides *when* to capture and play.
   The jitter buffer starts at a 3-chunk (60 ms) prebuffer and adapts: an

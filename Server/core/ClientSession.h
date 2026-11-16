@@ -51,6 +51,43 @@ public:
     bool camOn() const { return m_camOn; }
     void setCamOn(bool on) { m_camOn = on; }
 
+    // Кто это: пусто — человек, "bot" — программа (музыкальный бот, колонка).
+    // Клиент объявляет себя сам в join; сервер только раздаёт пометку
+    // остальным, чтобы те рисовали его иначе и не искали в его звуке речь.
+    QString kind() const { return m_kind; }
+    void setKind(const QString &kind) { m_kind = kind; }
+
+    // ---- Подписка: что этот клиент согласен ПРИНИМАТЬ ----
+    //
+    // Без неё сервер шлёт всё всем. Это честно для человека за компьютером и
+    // расточительно для остальных: колонке-боту чужое видео не нужно вовсе, а
+    // человеку на слабом канале — камеры дороже разговора. Клиент называет,
+    // какие полосы ему слать (recvMask) и чьи полосы не слать поимённо
+    // (muted). Чат, список участников и служебные кадры идут всегда.
+    //
+    // Полос четыре, а не три: у звука демонстрации в клиентах своя громкость,
+    // и выкрученный в ноль фильм не должен отнимать ещё и картинку.
+    enum Lane { LaneAudio = 0, LaneCamera = 1, LaneScreen = 2, LaneScreenAudio = 3, LaneCount = 4 };
+    static constexpr quint8 kAllLanes = 0x0F;
+
+    bool wants(Lane lane, quint32 sender) const
+    {
+        return ((m_recvMask >> lane) & 1) && !m_recvMuted[lane].contains(sender);
+    }
+    quint8 recvMask() const { return m_recvMask; }
+    void setRecv(quint8 mask, const QSet<quint32> muted[LaneCount])
+    {
+        m_recvMask = mask & kAllLanes;
+        for (int i = 0; i < LaneCount; ++i)
+            m_recvMuted[i] = muted[i];
+    }
+
+    // Спрос на полосы ЭТОЙ сессии как отправителя: бит стоит, пока полосу
+    // хочет хотя бы один получатель. Храним последнее сказанное клиенту,
+    // чтобы сообщать только перемены (см. ConferenceServer::updateDemand).
+    quint8 demandMask() const { return m_demandMask; }
+    void setDemandMask(quint8 mask) { m_demandMask = mask; }
+
     // Отправка сообщений этому клиенту.
     void sendJson(const QJsonObject &obj);
     void sendBinary(const QByteArray &data);
@@ -183,4 +220,10 @@ private:
     ConferenceRoom *m_room = nullptr;   // nullptr до join
     bool m_micOn = true;
     bool m_camOn = true;
+    QString m_kind;                     // "" — человек, "bot" — программа
+    quint8 m_recvMask = kAllLanes;      // какие полосы слать (бит = Lane)
+    QSet<quint32> m_recvMuted[LaneCount];   // чьи полосы не слать поимённо
+    // Клиент, не слышавший от нас про спрос, считает, что нужен всем, —
+    // с того же и начинаем, иначе первое сообщение было бы лишним.
+    quint8 m_demandMask = kAllLanes;
 };

@@ -67,6 +67,9 @@ AudioEngine::AudioEngine(SignalingClient* conf, MediaSettings* settings,
         // (§2.3), и приглушённый час назад собеседник достался бы другому.
         forgetPeerVolumes();
         });
+    // Спрос на наш звук и список ботов — воркеру (см. AudioWorker::setDemand).
+    connect(conf, &SignalingClient::demandChanged, this, &AudioEngine::pushDemand);
+    connect(conf, &SignalingClient::participantsChanged, this, &AudioEngine::pushBots);
     connect(conf, &SignalingClient::participantLeft, this, [this](qint64 id) {
         QMetaObject::invokeMethod(m_worker, [this, id] { m_worker->dropPeer(id); },
                                   Qt::QueuedConnection);
@@ -128,11 +131,32 @@ int AudioEngine::screenVolume(qint64 id) const {
     return m_screenVolume.value(id, 100);
 }
 
+void AudioEngine::pushDemand() {
+    const bool voice = m_conf->demand(SignalingClient::RecvAudio);
+    const bool screen = m_conf->demand(SignalingClient::RecvScreenAudio);
+    QMetaObject::invokeMethod(m_worker, [this, voice, screen] {
+        m_worker->setDemand(voice, screen);
+        }, Qt::QueuedConnection);
+}
+
+// participantsChanged летит на каждый чужой щелчок микрофоном — воркера будим,
+// только когда состав ботов действительно изменился.
+void AudioEngine::pushBots() {
+    QSet<quint32> bots;
+    for (qint64 id : m_conf->botIds()) bots.insert(quint32(id));
+    if (bots == m_bots) return;
+    m_bots = bots;
+    QMetaObject::invokeMethod(m_worker, [this, bots] { m_worker->setBots(bots); },
+                              Qt::QueuedConnection);
+}
+
 void AudioEngine::setScreenVolume(qint64 id, int percent) {
     const int v = qBound(0, percent, 200);
     if (screenVolume(id) == v) return;
     if (v == 100) m_screenVolume.remove(id);
     else          m_screenVolume[id] = v;
+    // Ноль — это «не слышу вовсе»: тогда и скачивать незачем (подписка).
+    m_conf->setRecvMuted(SignalingClient::RecvScreenAudio, id, v == 0);
     const qreal gain = v / 100.0;
     QMetaObject::invokeMethod(m_worker, [this, id, gain] { m_worker->setScreenPeerGain(id, gain); },
                               Qt::QueuedConnection);
@@ -144,6 +168,10 @@ void AudioEngine::setPeerVolume(qint64 id, int percent) {
     if (peerVolume(id) == v) return;
     if (v == 100) m_peerVolume.remove(id);
     else          m_peerVolume[id] = v;
+    // Выкрученного в ноль участника просим сервер не слать вовсе: канал занят
+    // звуком, который никто не услышит. Плата — у него гаснет рамка «говорит»
+    // (судить о речи не по чему); значок «приглушён вами» на плитке остаётся.
+    m_conf->setRecvMuted(SignalingClient::RecvAudio, id, v == 0);
     const qreal gain = v / 100.0;
     QMetaObject::invokeMethod(m_worker, [this, id, gain] { m_worker->setPeerGain(id, gain); },
                               Qt::QueuedConnection);
@@ -187,11 +215,19 @@ void AudioEngine::onLeft() {
 // Сбросить личные громкости и сказать об этом плиткам: они держат своё
 // значение и сами бы о сбросе не узнали.
 void AudioEngine::forgetPeerVolumes() {
-    if (m_peerVolume.isEmpty()) return;
+    // Отказы от приёма держались на этих громкостях — уходят вместе с ними.
+    m_conf->clearRecvMuted(SignalingClient::RecvAudio);
+    m_conf->clearRecvMuted(SignalingClient::RecvScreenAudio);
+    if (m_peerVolume.isEmpty() && m_screenVolume.isEmpty()) return;
     const QList<qint64> ids = m_peerVolume.keys();
+    // Громкости демонстраций — тоже: воркер стирает обе карты разом, и ручка
+    // на сцене иначе показывала бы число, которого в звуке уже нет.
+    const QList<qint64> scrIds = m_screenVolume.keys();
     m_peerVolume.clear();
+    m_screenVolume.clear();
     QMetaObject::invokeMethod(m_worker, &AudioWorker::clearPeerGains, Qt::QueuedConnection);
     for (qint64 id : ids) emit peerVolumeChanged(id, 100);
+    for (qint64 id : scrIds) emit screenVolumeChanged(id, 100);
 }
 
 // Захват идёт <=> мы в эфире И микрофон включён. Все дороги ведут сюда.

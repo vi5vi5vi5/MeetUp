@@ -119,9 +119,16 @@
 ```cpp
 void broadcastJson(const QJsonObject &obj, ClientSession *except = nullptr);
 void broadcastBinary(const QByteArray &data, ClientSession *except = nullptr);
+void broadcastAudio(const QByteArray &data, ClientSession *from, int lane);
 VideoRelay broadcastVideo(const QByteArray &data, ClientSession *from,
                           bool screen, bool keyframe, qint64 nowMs);
 ```
+
+`broadcastAudio` и `broadcastVideo` спрашивают у получателя
+`ClientSession::wants(полоса, отправитель)` — подписку, которую клиент задал
+сообщением `recv`. `broadcastBinary` (служебные кадры) идёт всем. Получателю,
+отказавшемуся от видео, поток помечается прерванным: когда он подпишется
+снова, первым кадром уйдёт опорный.
 
 `broadcastVideo` — отдельная дорога для видеокадров: получателю, который не
 поспевает, кадр не отдаётся, и поток для него прерывается до следующего

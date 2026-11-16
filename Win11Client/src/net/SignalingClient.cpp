@@ -110,6 +110,8 @@ void SignalingClient::open(const QString& roomCode, const QString& name) {
     m_joinedOnce = false;
     m_participants.clear();
     emit participantsChanged();
+    // Личные отказы («не получать этого участника») — про людей прошлой комнаты.
+    for (int i = 0; i < RecvLaneCount; ++i) clearRecvMuted(i);
     // Лента прошлой комнаты: join_ok пересоберёт её заново, но до его прихода
     // в новой комнате висела бы чужая переписка.
     m_chat.reset();
@@ -134,7 +136,95 @@ void SignalingClient::openSocket() {
 void SignalingClient::onConnected() {
     m_reconnecting = false;
     emit reconnectingChanged();
+    // Новое соединение — у анонимов новые id (§2.3): личные отказы достались
+    // бы другим людям. Громкости по той же причине сбрасывает AudioEngine.
+    for (int i = 0; i < RecvLaneCount; ++i) clearRecvMuted(i);
     sendJoin();
+}
+
+// ---------- подписка и спрос ----------
+
+static const char* const kLaneNames[SignalingClient::RecvLaneCount] = {
+    "audio", "camera", "screen", "screen_audio",
+};
+
+QJsonObject SignalingClient::recvJson() const {
+    QJsonObject o, mute;
+    for (int i = 0; i < RecvLaneCount; ++i) {
+        o[QLatin1String(kLaneNames[i])] = m_recvLane[i];
+        if (m_recvMuted[i].isEmpty()) continue;
+        QJsonArray ids;
+        for (qint64 id : m_recvMuted[i]) ids.append(double(id));   // id аккаунта > 2^31
+        mute[QLatin1String(kLaneNames[i])] = ids;
+    }
+    if (!mute.isEmpty()) o["mute"] = mute;
+    return o;
+}
+
+void SignalingClient::setRecvLanes(bool cameras, bool screens) {
+    if (m_recvLane[RecvCamera] == cameras && m_recvLane[RecvScreen] == screens) return;
+    m_recvLane[RecvCamera] = cameras;
+    m_recvLane[RecvScreen] = screens;
+    // Звук демонстрации без самой демонстрации — фонограмма из ниоткуда.
+    m_recvLane[RecvScreenAudio] = screens;
+    scheduleRecv();
+}
+
+void SignalingClient::setRecvMuted(int lane, qint64 id, bool muted) {
+    if (lane < 0 || lane >= RecvLaneCount || id == 0) return;
+    if (m_recvMuted[lane].contains(id) == muted) return;
+    if (muted) m_recvMuted[lane].insert(id);
+    else       m_recvMuted[lane].remove(id);
+    scheduleRecv();
+}
+
+void SignalingClient::clearRecvMuted(int lane) {
+    if (lane < 0 || lane >= RecvLaneCount || m_recvMuted[lane].isEmpty()) return;
+    m_recvMuted[lane].clear();
+    scheduleRecv();
+}
+
+QVariantList SignalingClient::cameraMutedIds() const {
+    QVariantList out;
+    for (qint64 id : m_recvMuted[RecvCamera]) out.append(id);
+    return out;
+}
+
+QList<qint64> SignalingClient::botIds() const {
+    QList<qint64> out;
+    for (const QVariant& v : m_participants) {
+        const QVariantMap p = v.toMap();
+        if (p.value("bot").toBool()) out.append(p.value("id").toLongLong());
+    }
+    return out;
+}
+
+void SignalingClient::scheduleRecv() {
+    emit recvChanged();          // свои (плитки, движки) узнают сразу
+    if (!m_recvTimer) {
+        m_recvTimer = new QTimer(this);
+        m_recvTimer->setSingleShot(true);
+        m_recvTimer->setInterval(300);
+        connect(m_recvTimer, &QTimer::timeout, this, &SignalingClient::sendRecv);
+    }
+    if (!m_recvTimer->isActive()) m_recvTimer->start();
+}
+
+void SignalingClient::sendRecv() {
+    // Не в комнате — подписка уедет в join. Сервер её не понимает — молчим:
+    // на незнакомый тип сообщения он ответил бы ошибкой.
+    if (m_phase != "live" || !m_serverRecv) return;
+    QJsonObject o = recvJson();
+    if (o == m_recvSent) return;
+    m_recvSent = o;
+    o["type"] = "recv";
+    sendJson(o);
+}
+
+void SignalingClient::setDemand(quint8 mask) {
+    if (m_demand == mask) return;
+    m_demand = mask;
+    emit demandChanged();
 }
 
 // Первое сообщение в комнату — представляемся.
@@ -151,7 +241,12 @@ void SignalingClient::sendJoin() {
         // собеседники успевают увидеть «камера подключается».
         {"mic", m_mic},
         {"cam", m_cam},
+        // Подписка — тоже сразу: иначе до отдельного сообщения успела бы
+        // приехать пачка кадров, от которых мы отказались. Старый сервер
+        // незнакомое поле пропустит.
+        {"recv", recvJson()},
     };
+    m_recvSent = recvJson();
     sendJson(join);
 }
 void SignalingClient::onTextMessage(const QString& text) {
@@ -182,12 +277,20 @@ void SignalingClient::onJson(const QJsonObject& msg) {
         const QString title = msg.value("room_title").toString();
         if (!title.isEmpty()) { m_roomTitle = title; emit roomTitleChanged(); }
 
+        // Что умеет сервер. Спрос начинается с «нужны всем»: сервер сообщает
+        // только перемены, и первая же придёт следом за join_ok.
+        const bool recv = msg.value("features").toArray().contains(QJsonValue(QStringLiteral("recv")));
+        if (recv != m_serverRecv) { m_serverRecv = recv; emit featuresChanged(); }
+        setDemand(0x0F);
+
         // Реконнект: у анонимов id новые — старая подсветка бессмысленна.
         m_speakingUntil.clear();
         rebuildSpeaking();
         rebuildParticipants(msg.value("participants").toArray());
         setError("");
         setPhase("live");
+        // Подписку успели поменять, пока шёл вход, — досылаем разницу.
+        sendRecv();
         // Разослать своё состояние микрофона/камеры (как делает веб после join_ok).
         setLocalState(m_mic, m_cam);
         if (!m_joinedOnce) {          // реконнект историю не задваивает (как веб)
@@ -245,6 +348,7 @@ void SignalingClient::onJson(const QJsonObject& msg) {
         p["cam"] = msg.value("cam").toBool(true);
         p["isSelf"] = false;
         p["speaking"] = false;
+        p["bot"] = (msg.value("kind").toString() == "bot");
         p["avatarUrl"] = participantAvatarUrl(m_api, msg);
         // не дублируем, если такой id уже есть
         for (const QVariant& v : m_participants)
@@ -324,6 +428,16 @@ void SignalingClient::onJson(const QJsonObject& msg) {
         return;
     }
 
+    // Спрос на наши полосы: отсутствующее поле — «нужна».
+    if (type == "demand") {
+        quint8 mask = 0;
+        for (int i = 0; i < RecvLaneCount; ++i)
+            if (msg.value(QLatin1String(kLaneNames[i])).toBool(true))
+                mask |= quint8(1 << i);
+        setDemand(mask);
+        return;
+    }
+
     if (type == "error") {
         handleError(msg.value("reason").toString());
         return;
@@ -342,6 +456,7 @@ void SignalingClient::rebuildParticipants(const QJsonArray& serverList) {
     me["cam"] = m_cam;
     me["isSelf"] = true;
     me["speaking"] = false;
+    me["bot"] = false;
     me["avatarUrl"] = "";        // своя аватарка берётся из Auth в QML
     m_participants.append(me);
     // 1) остальные — из join_ok.
@@ -354,6 +469,7 @@ void SignalingClient::rebuildParticipants(const QJsonArray& serverList) {
         p["cam"] = o.value("cam").toBool(true);
         p["isSelf"] = false;
         p["speaking"] = false;
+        p["bot"] = (o.value("kind").toString() == "bot");
         p["avatarUrl"] = participantAvatarUrl(m_api, o);
         m_participants.append(p);
     }

@@ -88,6 +88,8 @@ MediaSettings::MediaSettings(QObject* parent) : QObject(parent) {
     if (m_perPage != 6 && m_perPage != 9 && m_perPage != 12) m_perPage = 9;
     m_showSelf = s.value("showSelf", true).toBool();
     m_hideNoVideo = s.value("hideNoVideo", false).toBool();
+    m_recvCameras = s.value("recvCameras", true).toBool();
+    m_recvScreens = s.value("recvScreens", true).toBool();
     m_autoPip = s.value("autoPip", false).toBool();
     m_linkPreviews = s.value("linkPreviews", true).toBool();
     m_linkPreviewsE2E = s.value("linkPreviewsE2E", false).toBool();
@@ -404,6 +406,20 @@ void MediaSettings::setHideNoVideo(bool on) {
     m_hideNoVideo = on;
     save("hideNoVideo", on);
     emit hideNoVideoChanged();
+}
+
+void MediaSettings::setRecvCameras(bool on) {
+    if (m_recvCameras == on) return;
+    m_recvCameras = on;
+    save("recvCameras", on);
+    emit recvCamerasChanged();
+}
+
+void MediaSettings::setRecvScreens(bool on) {
+    if (m_recvScreens == on) return;
+    m_recvScreens = on;
+    save("recvScreens", on);
+    emit recvScreensChanged();
 }
 
 void MediaSettings::setDevMode(bool on) {
