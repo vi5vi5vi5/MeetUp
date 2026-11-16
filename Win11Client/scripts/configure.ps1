@@ -118,10 +118,27 @@ function Test-HeaderDeps([string]$buildDir) {
     finally { Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue }
 }
 
+# Деревья сборки vcpkg (ffmpeg, opus, ...) — НЕ внутри репозитория.
+#
+# Репозиторий лежит в OneDrive (Desktop синхронизируется), а ffmpeg собирается
+# через MSYS2: configure создаёт тысячи крошечных временных файлов и каталогов
+# ffconf.XXXX и тут же их удаляет, а make гоняет десятки тысяч .obj. OneDrive и
+# Defender лезут в каждый такой файл: configure занимает минуты и сыплет
+# «./ffconf.XXXX/test.c: No such file or directory», а на строке
+# «Building ffmpeg for Release» сборка молча стоит — со стороны неотличимо от
+# зависания. Короткий путь вне OneDrive лечит оба симптома (заодно уходим
+# от MAX_PATH). Итоговые библиотеки vcpkg всё равно ставит в vcpkg_installed
+# внутри каталога сборки — CMake ищет их там, как и раньше.
+# Переопределить место: $env:MEETUP_VCPKG_ROOT.
+$vcpkgWork = if ($env:MEETUP_VCPKG_ROOT) { $env:MEETUP_VCPKG_ROOT } else { "C:/vcb" }
+$vcpkgWork = $vcpkgWork -replace '\\', '/'
+$vcpkgOpts = "--x-buildtrees-root=$vcpkgWork/b;--x-packages-root=$vcpkgWork/p"
+
 Push-Location $root
 try {
     Write-Host "==> Configuring preset '$preset' (Qt: $env:QTDIR)" -ForegroundColor Cyan
-    Invoke-Native { cmake --preset $preset }
+    Write-Host "    vcpkg buildtrees: $vcpkgWork/b" -ForegroundColor DarkGray
+    Invoke-Native { cmake --preset $preset "-DVCPKG_INSTALL_OPTIONS=$vcpkgOpts" }
     if ($LASTEXITCODE -ne 0) { throw "cmake configure failed ($LASTEXITCODE)" }
     Test-HeaderDeps (Join-Path $root "out/build/$($Config.ToLower())")
     Write-Host "==> Configured -> out/build/$($Config.ToLower())" -ForegroundColor Green
