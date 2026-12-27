@@ -2,6 +2,7 @@
 #include "SignalingLink.h"
 #include "ApiClient.h"
 #include "ChatImages.h"
+#include "../ChatMarkup.h"
 #include "../crypto/E2eCipher.h"
 #include <QThread>
 #include <QTimer>
@@ -282,6 +283,8 @@ void SignalingClient::onJson(const QJsonObject& msg) {
         const bool recv = msg.value("features").toArray().contains(QJsonValue(QStringLiteral("recv")));
         if (recv != m_serverRecv) { m_serverRecv = recv; emit featuresChanged(); }
         setDemand(0x0F);
+        m_chatTextMax = qMax(kOldServerTextMax,
+                             msg.value("chat_text_max").toInt(kOldServerTextMax));
 
         // Реконнект: у анонимов id новые — старая подсветка бессмысленна.
         m_speakingUntil.clear();
@@ -641,6 +644,9 @@ void SignalingClient::handleError(const QString& reason) {
         // нельзя: человек уверен, что отправил.
         emit chatImageFailed("Сервер не принял изображение: слишком большое.");
     }
+    else if (reason == "text_too_long") {
+        emit chatImageFailed("Сервер не принял сообщение: слишком длинное.");
+    }
     else if (reason == "screen_busy") {
         // Слот демонстрации занят другим: захват мы ещё не начинали (ждём
         // подтверждения), поэтому достаточно снять заявку и сказать об этом.
@@ -653,18 +659,49 @@ void SignalingClient::handleError(const QString& reason) {
     }
 }
 
-void SignalingClient::sendChat(const QString& text) {
-    QString t = text.trimmed();
-    if (t.isEmpty()) return;                       // пустое/пробелы не шлём
-    // С включённым ключом сервер получает и хранит только шифротекст — для
-    // него это обычная строка сообщения.
-    if (m_cipher->active()) {
-        const QString sealed = m_cipher->sealText(t);
-        if (sealed.isEmpty()) return;              // не смогли — молчим, а не шлём открытым
-        t = sealed;
+bool SignalingClient::sendChat(const QString& text) {
+    // Обрезаем пустые края, но не отступ первой строки: у куска кода,
+    // вставленного без «```», он часть кода.
+    QString t = text;
+    while (!t.isEmpty() && t.back().isSpace()) t.chop(1);
+    while (!t.isEmpty()) {
+        const int nl = int(t.indexOf('\n'));
+        if (nl < 0 || !QStringView(t).left(nl).trimmed().isEmpty()) break;
+        t.remove(0, nl + 1);
     }
-    sendJson({ {"type", "chat"}, {"text", t} });
+    if (t.trimmed().isEmpty()) return false;       // пустое/пробелы не шлём
+
+    // Сообщение уходит целиком: функция, порезанная на куски, не читается и не
+    // копируется. На части делим только для старого сервера — он молча отрезал
+    // бы всё после двух тысяч знаков.
+    //
+    // Под сквозным шифрованием предел достаётся шифротексту: base64 от UTF-8
+    // плюс вектор (12), тег (16) и пометка, — поэтому там считаем байты.
+    const bool sealing = m_cipher->active();
+    const QStringList parts = sealing
+        ? ChatMarkup::split(t, (m_chatTextMax - 64) / 4 * 3 - 28,
+                            [](const QString& s) { return int(s.toUtf8().size()); })
+        : ChatMarkup::split(t, m_chatTextMax, [](const QString& s) { return int(s.size()); });
+    // Больше — это уже не сообщение, а файл: десятки пузырей подряд вытеснят
+    // из истории комнаты весь разговор.
+    const int maxParts = m_chatTextMax > kOldServerTextMax ? 1 : 10;
+    if (parts.size() > maxParts) {
+        emit chatImageFailed(QStringLiteral(
+            "Слишком длинно для чата — отправьте файлом: «+» → «Файлы через Ferry»."));
+        return false;
+    }
+
+    QStringList out;
+    for (const QString& p : parts) {
+        // С включённым ключом сервер получает и хранит только шифротекст — для
+        // него это обычная строка сообщения.
+        const QString body = sealing ? m_cipher->sealText(p) : p;
+        if (body.isEmpty()) return false;          // не смогли — молчим, а не шлём открытым
+        out << body;
+    }
+    for (const QString& body : out) sendJson({ {"type", "chat"}, {"text", body} });
     // В ленту НЕ добавляем — сервер вернёт это же сообщение как "chat".
+    return true;
 }
 
 // ---------- картинки в чате ----------
@@ -743,6 +780,8 @@ ChatModel::Row SignalingClient::makeMessage(qint64 senderId, const QString& send
     // пустым и человек решит, что потерялось всё.
     r.imageDropped = imageDropped;
     r.time = QDateTime::fromMSecsSinceEpoch(tsMs).toString("HH:mm");
+    r.senderId = senderId;
+    r.tsMs = tsMs;
     r.self = (senderId == m_myId);
     renderBody(r);
     return r;

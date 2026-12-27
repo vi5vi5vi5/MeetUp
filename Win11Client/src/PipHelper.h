@@ -2,6 +2,8 @@
 #include <QHash>
 #include <QObject>
 #include <QPointer>
+#include <QColor>
+#include <QPoint>
 #include <QRect>
 
 class QWindow;
@@ -16,7 +18,22 @@ class QWindow;
 //   * пропорции кадра при растягивании (WM_SIZING): окно тянется за край и
 //     сразу держит 16:9 или что там у демонстрации, без полос по краям и без
 //     догоняющего «доворота» после того, как кнопку отпустили;
-//   * конец перетаскивания (WM_EXITSIZEMOVE) — QML запоминает место и размер.
+//   * конец перетаскивания (WM_EXITSIZEMOVE) — QML запоминает место и размер;
+//   * прозрачность и «клики насквозь» — см. ниже;
+//   * фокус: вынесенное окно не забирает его НИКОГДА, кроме одного случая —
+//     человек сам щёлкнул в поле сообщения (takeFocus).
+//
+// ПРОЗРАЧНОСТЬ одна на все окна (её крутят колесом сразу для всех), «КЛИКИ
+// НАСКВОЗЬ» — у каждого окна свои. И то и другое — стили самой Windows
+// (WS_EX_LAYERED и WS_EX_TRANSPARENT): сквозь такое окно система проводит клик
+// ещё при поиске окна под курсором, до нас он не доходит вовсе. Поэтому ни
+// фокус, ни активное окно от него не меняются: для программы под чатом это
+// обычный щелчок по ней самой. Пересылать клики руками (SendInput, PostMessage)
+// значило бы дёргать фокус на каждом — ровно то, чего здесь быть не должно.
+//
+// Почти невидимое окно (5 % и меньше) пропускает клики само, что бы ни стояло
+// на его кнопке: ловить щелчки чем-то, чего не видно, — значит сломать
+// человеку рабочий стол и не сказать об этом.
 //
 // Перемещение — без магнита к краям, сознательно: окно оставляют где угодно,
 // в том числе на стыке мониторов, а прилипание к краю мешало перетащить его
@@ -28,22 +45,55 @@ class QWindow;
 // видела WM_ENTERSIZEMOVE и WM_EXITSIZEMOVE в фильтре, но ни одного
 // WM_SIZING за всё растягивание.
 //
-// Перетаскивание и растягивание запускает QML штатными
-// QWindow::startSystemMove/startSystemResize: цикл перемещения остаётся
-// системным (плавность, курсоры, Esc отменяет), а подкласс лишь правит
-// прямоугольник, который этот цикл предлагает.
+// Перетаскивание и растягивание — свои (startMove, startResize), а не
+// QWindow::startSystemMove/startSystemResize. Системный цикл, заканчиваясь,
+// рассылает EVENT_SYSTEM_FOREGROUND с нашим окном,
+// хотя активным оно не становится и фокус у чужой программы никто не отбирал
+// (намерено журналом SetWinEventHook рядом с опросом GetForegroundWindow).
+// Человеку это не видно, а вот программа учёта рабочего времени, которая
+// слушает эти события, записала бы ему лишнее переключение на каждый сдвиг.
+// Системный цикл остался запасным — для пальца и пера.
 class PipHelper : public QObject {
     Q_OBJECT
+    // Непрозрачность всех вынесенных окон, 0..1. Хранит её MediaSettings
+    // (pipOpacity), здесь — только действующее значение.
+    Q_PROPERTY(qreal opacity READ opacity WRITE setOpacity NOTIFY opacityChanged)
+    // Сколько окон сейчас под опекой и пропускает ли клики хоть одно.
+    Q_PROPERTY(int count READ count NOTIFY countChanged)
+    Q_PROPERTY(bool anyThrough READ anyThrough NOTIFY anyThroughChanged)
 public:
     explicit PipHelper(QObject* parent = nullptr);
     ~PipHelper() override;
 
     // Взять окно под опеку: скругление, тень и пропорции. Повторный
     // вызов безвреден (окно могло пересоздать нативный хендл).
-    Q_INVOKABLE void attach(QWindow* w);
+    // border — цвет рамки окна; без него — в тон тёмного видео.
+    Q_INVOKABLE void attach(QWindow* w, const QColor& border = QColor());
     Q_INVOKABLE void detach(QWindow* w);
     // Пропорции кадра (ширина/высота); 0 — тянется свободно.
     Q_INVOKABLE void setAspect(QWindow* w, qreal aspect);
+
+    // Повести окно за курсором, пока зажата левая кнопка. Конец — moveFinished.
+    Q_INVOKABLE void startMove(QWindow* w);
+    // …и потянуть за край или угол (edges — Qt.LeftEdge | Qt.TopEdge и т. п.).
+    Q_INVOKABLE void startResize(QWindow* w, int edges);
+
+    qreal opacity() const { return m_opacity; }
+    void setOpacity(qreal v);
+    int count() const { return int(m_windows.size()); }
+    bool anyThrough() const;
+
+    // «Клики насквозь» у одного окна…
+    Q_INVOKABLE void setThrough(QWindow* w, bool on);
+    Q_INVOKABLE bool isThrough(QWindow* w) const;
+    // …и у всех разом (клавиша): пропускает хоть одно — перестают все, иначе
+    // начинают все. Возвращает, что вышло.
+    Q_INVOKABLE bool toggleThroughAll();
+
+    // Отдать окну клавиатуру: человек щёлкнул в поле сообщения. Запоминает,
+    // чей фокус забрали, — returnFocus() вернёт его туда же.
+    Q_INVOKABLE void takeFocus(QWindow* w);
+    Q_INVOKABLE void returnFocus(QWindow* w);
 
     // Рабочая область экрана, на котором стоит окно (без панели задач), в
     // логических пикселях Qt. По ней QML ставит окно в угол при первом показе.
@@ -51,6 +101,8 @@ public:
     // Рабочая область экрана, которому принадлежит точка; пустая, если точка
     // не попадает ни на один экран (монитор отключили с прошлого раза).
     Q_INVOKABLE QRect workAreaAt(int x, int y) const;
+    // …и экрана, на котором сейчас курсор: туда смотрит человек.
+    Q_INVOKABLE QRect workAreaAtCursor() const;
 
     // Вернуть окно на передний план — из свёрнутого в то состояние, в котором
     // его сворачивали (развёрнутое остаётся развёрнутым: showNormal() тут
@@ -60,6 +112,10 @@ public:
 signals:
     // Человек отпустил окно после перетаскивания или растягивания.
     void moveFinished(QWindow* window);
+    void opacityChanged();
+    void countChanged();
+    void anyThroughChanged();
+    void throughChanged(QWindow* window, bool on);
 
 private:
     // Оконная процедура-подкласс; data — указатель на PipHelper. Возвращает
@@ -71,7 +127,23 @@ private:
     struct Entry {
         QPointer<QWindow> window;
         qreal aspect = 0;
+        bool through = false;     // так велел человек
+        bool layered = false;     // стиль прозрачности уже ставили
     };
+    // Привести стили окна в соответствие с прозрачностью и «кликами насквозь».
+    void applyStyle(quintptr hwnd, Entry& e);
+    quintptr wantedExStyle(const Entry& e, quintptr current) const;
+
+    qreal m_opacity = 1.0;
+    quintptr m_focusFrom = 0;     // чьё окно было активным до takeFocus
+    quintptr m_moving = 0;        // окно, которое сейчас тащат или тянут
+    int m_edge = 0;               // за какой край тянут (WMSZ_*); 0 — тащат целиком
+    QPoint m_press;               // где нажали левую кнопку…
+    QRect m_startRect;            // …и каким окно было, когда потянули, в пикселях экрана
+    qreal m_grabX = 0;            // за какую точку окна взялись: доля ширины…
+    qreal m_grabY = 0;            // …и высоты
+    void followCursor();
+    void endMove();
     // Ключ — HWND: в оконную процедуру приходит голое сообщение Windows.
     QHash<quintptr, Entry> m_windows;
 };

@@ -18,6 +18,12 @@ QVariant ChatModel::data(const QModelIndex& index, int role) const {
     case ImageDroppedRole: return r.imageDropped;
     case ImageWidthRole:   return r.imageW;
     case ImageHeightRole:  return r.imageH;
+    case SenderRole:       return r.senderId;
+    // Имя строки, не зависящее от её места: номера сдвигаются с каждым новым
+    // сообщением, а лента помнит, какие блоки кода человек развернул.
+    case KeyRole:          return QString::number(r.senderId) + ':' + QString::number(r.tsMs);
+    case GroupFirstRole:   return groupFirst(index.row());
+    case GroupLastRole:    return groupLast(index.row());
     default:               return {};
     }
 }
@@ -34,7 +40,25 @@ QHash<int, QByteArray> ChatModel::roleNames() const {
         { ImageDroppedRole, "imageDropped" },
         { ImageWidthRole,   "imageWidth" },
         { ImageHeightRole,  "imageHeight" },
+        { SenderRole,       "senderId" },
+        { KeyRole,          "msgKey" },
+        { GroupFirstRole,   "groupFirst" },
+        { GroupLastRole,    "groupLast" },
     };
+}
+
+bool ChatModel::sameGroup(const Row& newer, const Row& older) {
+    return newer.senderId == older.senderId && newer.author == older.author
+        && newer.tsMs - older.tsMs <= kGroupGapMs;
+}
+
+// Новейшее — в индексе 0, поэтому «предыдущее по времени» лежит в row + 1.
+bool ChatModel::groupFirst(int row) const {
+    return row + 1 >= m_rows.size() || !sameGroup(m_rows.at(row), m_rows.at(row + 1));
+}
+
+bool ChatModel::groupLast(int row) const {
+    return row == 0 || !sameGroup(m_rows.at(row - 1), m_rows.at(row));
 }
 
 void ChatModel::reset() {
@@ -54,6 +78,10 @@ void ChatModel::prepend(const Row& row) {
     beginInsertRows({}, 0, 0);
     m_rows.prepend(row);
     endInsertRows();
+    // Прежнее новейшее могло перестать быть последним в своей группе: аватар
+    // переезжает к новому сообщению, а угол пузыря скругляется.
+    if (m_rows.size() > 1 && !groupLast(1))
+        emit dataChanged(index(1), index(1), { GroupLastRole });
 }
 
 void ChatModel::reRead(const std::function<void(Row&)>& render) {

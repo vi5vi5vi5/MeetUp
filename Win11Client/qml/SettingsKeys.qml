@@ -68,6 +68,34 @@ Column {
 
     Rectangle { width: parent.width; height: 1; color: Theme.border }
 
+    // Клавиши вынесенных окон (чат, камеры, демонстрации поверх всех). Живут,
+    // только пока есть хоть одно такое окно.
+    Field {
+        width: parent.width
+        label: "Окна поверх всех"
+        hint: AV.keyFade === ""
+            ? "Клавиша видимости не задана — прозрачность меняется только ползунком в «Интерфейсе»."
+            : "Держите " + Hotkeys.label(AV.keyFade) + " и крутите колесо — все вынесенные окна станут прозрачнее, "
+              + "вплоть до невидимых. С той же клавишей средняя кнопка мыши включает и выключает «клики насквозь». "
+              + "Колесо и средняя кнопка в это время до других программ не доходят."
+        Column {
+            width: parent.width
+            spacing: 8
+            KeyBind {
+                label: "Видимость (с колесом мыши)"
+                value: AV.keyFade
+                onPicked: function (seq) { AV.keyFade = seq }
+            }
+            KeyBind {
+                label: "Клики насквозь"
+                value: AV.keyThrough
+                onPicked: function (seq) { AV.keyThrough = seq }
+            }
+        }
+    }
+
+    Rectangle { width: parent.width; height: 1; color: Theme.border }
+
     // Рация переопределяет клавишу микрофона, а не заводит свою: две клавиши на
     // один микрофон — «выключатель» и «удержание» — спорили бы между собой, и
     // объяснить их разницу человеку было бы нечем.

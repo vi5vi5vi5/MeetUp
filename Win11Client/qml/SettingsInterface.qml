@@ -83,6 +83,38 @@ Column {
         onToggled: function (v) { AV.autoPip = v }
     }
 
+    // Одна на все вынесенные окна: крутят её колесом, не выбирая окна.
+    Field {
+        width: parent.width
+        label: "Видимость окон поверх всех · " + AV.pipOpacity + " %"
+        hint: (AV.keyFade !== "" ? "То же самое — " + Hotkeys.label(AV.keyFade) + " + колесо мыши. " : "")
+            + "Окно, которого почти не видно (5 % и меньше), само пропускает клики насквозь."
+        PercentSlider {
+            id: vis
+            width: parent.width
+            to: 100
+            value: AV.pipOpacity
+            onMoved: AV.pipOpacity = Math.round(value)
+            // Slider при перетаскивании рвёт привязку value — доносим руками.
+            Connections {
+                target: AV
+                function onPipOpacityChanged() { if (!vis.pressed) vis.value = AV.pipOpacity }
+            }
+        }
+    }
+
+    Rectangle { width: parent.width; height: 1; color: Theme.border }
+
+    SettingSwitch {
+        width: parent.width
+        label: "Отправлять сообщение по Enter"
+        description: AV.enterSends
+            ? "Новая строка — Shift+Enter. Внутри блока кода (```) Enter и так переносит строку."
+            : "Enter переносит строку, отправляет — Ctrl+Enter."
+        checked: AV.enterSends
+        onToggled: function (v) { AV.enterSends = v }
+    }
+
     Rectangle { width: parent.width; height: 1; color: Theme.border }
 
     // Предпросмотр делает сервер (см. LinkPreviews.h); здесь — только

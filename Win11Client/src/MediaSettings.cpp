@@ -102,6 +102,12 @@ MediaSettings::MediaSettings(QObject* parent) : QObject(parent) {
     m_keyShare = HotkeySpec::normalize(s.value("keyShare").toString());
     m_keyFull = HotkeySpec::normalize(s.value("keyFull").toString());
     m_keyLeave = HotkeySpec::normalize(s.value("keyLeave").toString());
+    // Значение по умолчанию — только пока ключа нет вовсе: очищенный человеком
+    // бинд лежит пустой строкой и таким и остаётся.
+    m_keyFade = HotkeySpec::normalize(s.value("keyFade", "Ctrl+Alt").toString());
+    m_keyThrough = HotkeySpec::normalize(s.value("keyThrough").toString());
+    m_pipOpacity = qBound(0, s.value("pipOpacity", 100).toInt(), 100);
+    m_enterSends = s.value("enterSends", true).toBool();
     m_pushToTalk = s.value("pushToTalk", false).toBool();
     // Режим разработчика не наследуется от «когда-то включал»: он сохраняется,
     // как и всё остальное, но по умолчанию выключен — иначе первый же запуск у
@@ -375,6 +381,37 @@ void MediaSettings::setKeyLeave(const QString& s) {
     m_keyLeave = v;
     save("keyLeave", v);
     emit keyLeaveChanged();
+}
+
+void MediaSettings::setKeyFade(const QString& s) {
+    const QString v = HotkeySpec::normalize(s);
+    if (m_keyFade == v) return;
+    m_keyFade = v;
+    save("keyFade", v);
+    emit keyFadeChanged();
+}
+
+void MediaSettings::setKeyThrough(const QString& s) {
+    const QString v = HotkeySpec::normalize(s);
+    if (m_keyThrough == v) return;
+    m_keyThrough = v;
+    save("keyThrough", v);
+    emit keyThroughChanged();
+}
+
+void MediaSettings::setPipOpacity(int percent) {
+    percent = qBound(0, percent, 100);
+    if (m_pipOpacity == percent) return;
+    m_pipOpacity = percent;
+    save("pipOpacity", percent);
+    emit pipOpacityChanged();
+}
+
+void MediaSettings::setEnterSends(bool on) {
+    if (m_enterSends == on) return;
+    m_enterSends = on;
+    save("enterSends", on);
+    emit enterSendsChanged();
 }
 
 void MediaSettings::setPushToTalk(bool on) {

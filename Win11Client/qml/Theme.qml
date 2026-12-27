@@ -39,6 +39,9 @@ QtObject {
     readonly property color text:      dark ? "#f2f2f4" : "#16161a"
     readonly property color textMuted: dark ? "#9a9aa2" : "#8a8a80"
     readonly property color textFaint: dark ? "#6a6a72" : "#a8a89e"
+    // Служебные подписи ленты чата (время, пояснения): мелкие, поэтому светлее
+    // textMuted — на 12 px тому не хватало контраста.
+    readonly property color meta:      dark ? "#a2a2aa" : "#66665e"
 
     // ---- Accent (acid lime — the only chroma in the system) ----
     readonly property color accent:    "#c6ff3d"
@@ -67,6 +70,13 @@ QtObject {
     readonly property color tileSelfTo:   dark ? "#17171b" : "#eceadf"
 
     readonly property color scrimChip:   dark ? Qt.rgba(0, 0, 0, 0.5) : Qt.rgba(1, 1, 1, 0.85)
+    // «Стекло»: шапка чата и поле ввода лежат поверх ленты, и она чуть
+    // просвечивает сквозь них.
+    readonly property color glass:       dark ? Qt.rgba(30 / 255, 30 / 255, 34 / 255, 0.90)
+                                              : Qt.rgba(1, 1, 1, 0.92)
+    // Фон блока кода в чате: глубже поверхности — код читается как отдельный
+    // лист, а не как ещё один пузырь.
+    readonly property color codeBg:      dark ? "#0e0e10" : "#faf9f5"
     readonly property color shadowColor: dark ? Qt.rgba(0, 0, 0, 0.5) : Qt.rgba(0.23, 0.19, 0.08, 0.14)
 
     // ---- Corner radii ----

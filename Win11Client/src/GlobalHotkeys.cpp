@@ -1,5 +1,6 @@
 #include "GlobalHotkeys.h"
 #include "MediaSettings.h"
+#include "WheelHook.h"
 #include <QGuiApplication>
 
 #define WIN32_LEAN_AND_MEAN
@@ -35,6 +36,15 @@ GlobalHotkeys::GlobalHotkeys(MediaSettings* settings, QObject* parent)
     connect(settings, &MediaSettings::keyFullChanged,    this, &GlobalHotkeys::reloadBindings);
     connect(settings, &MediaSettings::keyLeaveChanged,   this, &GlobalHotkeys::reloadBindings);
     connect(settings, &MediaSettings::pushToTalkChanged, this, &GlobalHotkeys::reloadBindings);
+    connect(settings, &MediaSettings::keyFadeChanged,    this, &GlobalHotkeys::reloadBindings);
+    connect(settings, &MediaSettings::keyThroughChanged, this, &GlobalHotkeys::reloadBindings);
+
+    m_wheel = new WheelHook(this);
+    connect(m_wheel, &WheelHook::wheel, this, &GlobalHotkeys::onWheel);
+    connect(m_wheel, &WheelHook::middleClick, this, [this] {
+        m_chordDirty = true;            // аккорд потрачен: на отпускании не бинд
+        emit throughHotkey();
+    });
     reloadBindings();
 }
 
@@ -46,6 +56,12 @@ GlobalHotkeys::~GlobalHotkeys() {
 void GlobalHotkeys::setActive(bool active) {
     if (m_active == active) return;
     m_active = active;
+    refreshListener();
+}
+
+void GlobalHotkeys::setPopouts(bool any) {
+    if (m_popouts == any) return;
+    m_popouts = any;
     refreshListener();
 }
 
@@ -74,6 +90,8 @@ void GlobalHotkeys::reloadBindings() {
     m_specs[Share] = HotkeySpec::parse(m_settings->keyShare());
     m_specs[Full]  = HotkeySpec::parse(m_settings->keyFull());
     m_specs[Leave] = HotkeySpec::parse(m_settings->keyLeave());
+    m_specs[Fade]  = HotkeySpec::parse(m_settings->keyFade());
+    m_specs[Through] = HotkeySpec::parse(m_settings->keyThrough());
     m_ptt = m_settings->pushToTalk();
     refreshListener();
 }
@@ -82,16 +100,18 @@ void GlobalHotkeys::reloadBindings() {
 
 void GlobalHotkeys::refreshListener() {
     bool anyBound = false;
-    for (const HotkeySpec& s : m_specs)
-        if (!s.isEmpty()) { anyBound = true; break; }
+    for (int i = 0; i < Fade; ++i)
+        if (!m_specs[i].isEmpty()) { anyBound = true; break; }
+    const bool popBound = !m_specs[Fade].isEmpty() || !m_specs[Through].isEmpty();
     // Вне конференции и без единого бинда слушать нечего: чужие нажатия нам
     // тогда не нужны, и просить их у системы незачем.
-    if (m_capture || (m_active && anyBound)) startListening();
+    if (m_capture || (m_active && anyBound) || (m_popouts && popBound)) startListening();
     else stopListening();
     // Рацию гасим здесь, а не в каждом вызывающем: сюда сходятся все причины,
     // по которым она могла перестать действовать, — ушли из конференции, начали
     // назначать клавишу, выключили сам режим.
     syncPtt();
+    syncFade();
 }
 
 bool GlobalHotkeys::startListening() {
@@ -221,9 +241,40 @@ void GlobalHotkeys::handleRawInput(void* rawInputHandle) {
     onKey(vk, !up);
     // Состояние клавиш только что изменилось — рация смотрит именно на него.
     syncPtt();
+    syncFade();
 }
 
 // ---------- разбор аккорда ----------
+
+// Клавиши, отпускания которых мы не увидели. Экран блокировки (Win+L) и окна с
+// правами администратора сырой ввод нам не отдают: Win и L там нажали при нас, а
+// отпустили уже без нас — и набор «зажатого» врал бы до следующего нажатия той же
+// клавиши, то есть ни один аккорд больше не совпал бы. Для клавиши прозрачности
+// это особенно зло: ею возвращают невидимое окно. Поэтому на каждом нажатии
+// сверяемся с системой; саму нажатую клавишу не спрашиваем — о ней мы и узнали.
+void GlobalHotkeys::dropStale(quint32 pressedBit) {
+    static const struct { quint32 bit; int vk; } kMods[] = {
+        { HotkeySpec::LCtrl, VK_LCONTROL },  { HotkeySpec::RCtrl, VK_RCONTROL },
+        { HotkeySpec::LShift, VK_LSHIFT },   { HotkeySpec::RShift, VK_RSHIFT },
+        { HotkeySpec::LAlt, VK_LMENU },      { HotkeySpec::RAlt, VK_RMENU },
+        { HotkeySpec::LWin, VK_LWIN },       { HotkeySpec::RWin, VK_RWIN },
+    };
+    const auto up = [](int vk) { return !(GetAsyncKeyState(vk) & 0x8000); };
+    const quint32 before = m_modsDown;
+    for (const auto& m : kMods)
+        if ((m_modsDown & m.bit) && m.bit != pressedBit && up(m.vk)) m_modsDown &= ~m.bit;
+    if (m_modsDown != before) {
+        m_chordPeak = m_modsDown;
+        if (!m_modsDown) m_chordDirty = false;
+    }
+    // Нумпад не спрашиваем: при выключенном NumLock его коды — наши, а не
+    // системы (см. handleRawInput), и она честно ответит «не нажата».
+    const auto ours = [](quint32 vk) {
+        return (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) || vk == VK_DECIMAL || vk == VK_SEPARATOR;
+    };
+    for (auto it = m_keysDown.begin(); it != m_keysDown.end();)
+        it = !ours(*it) && up(int(*it)) ? m_keysDown.erase(it) : std::next(it);
+}
 
 void GlobalHotkeys::onKey(quint32 vk, bool down) {
     const quint32 modBit = HotkeySpec::modBitForVk(vk);
@@ -235,6 +286,7 @@ void GlobalHotkeys::onKey(quint32 vk, bool down) {
             if (m_modsDown == 0) endChord();
             return;
         }
+        dropStale(modBit);
         if (m_modsDown & modBit) return;        // автоповтор зажатого модификатора
 
         // Раскладки с AltGr (US-International, немецкая и прочие) шлют перед
@@ -271,7 +323,7 @@ void GlobalHotkeys::onKey(quint32 vk, bool down) {
         finishCapture(spec);
         return;
     }
-    if (!m_active || typingInOurWindow()) return;
+    if (typingInOurWindow()) return;
 
     HotkeySpec pressed;
     pressed.mods = m_modsDown;
@@ -296,7 +348,7 @@ void GlobalHotkeys::endChord() {
         }
         return;
     }
-    if (dirty || !m_active) return;
+    if (dirty) return;
 
     HotkeySpec pressed;
     pressed.mods = peak;              // vk == 0 — бинд из одних модификаторов
@@ -309,6 +361,10 @@ void GlobalHotkeys::fire(const HotkeySpec& pressed) {
         // целиком ведёт syncPtt(), и разовое срабатывание тут только сбивало бы
         // микрофон в противоход удержанию.
         if (i == Mic && m_ptt) continue;
+        if (i == Fade) continue;      // на удержание — ею ведает syncFade()
+        // Микрофон и прочее — пока идёт звонок и курсор не в чате; «клики
+        // насквозь» — пока есть чему их пропускать.
+        if (!(i == Through ? m_popouts : m_active)) continue;
         const HotkeySpec& s = m_specs[i];
         if (s.isEmpty() || s.vk != pressed.vk) continue;
         if (!s.modsMatch(pressed.mods)) continue;
@@ -319,6 +375,7 @@ void GlobalHotkeys::fire(const HotkeySpec& pressed) {
         case Share: emit shareHotkey();      break;
         case Full:  emit fullScreenHotkey(); break;
         case Leave: emit leaveHotkey();      break;
+        case Through: emit throughHotkey();  break;
         }
         return;                       // одно нажатие — одно действие
     }
@@ -326,8 +383,9 @@ void GlobalHotkeys::fire(const HotkeySpec& pressed) {
 
 // ---------- рация ----------
 
-bool GlobalHotkeys::pttHeld() const {
-    const HotkeySpec& s = m_specs[Mic];
+bool GlobalHotkeys::pttHeld() const { return heldNow(m_specs[Mic]); }
+
+bool GlobalHotkeys::heldNow(const HotkeySpec& s) const {
     if (s.isEmpty()) return false;
     if (s.modifierOnly()) {
         // Аккорд из одних модификаторов: он «зажат», пока набор совпадает и
@@ -351,6 +409,34 @@ void GlobalHotkeys::syncPtt() {
     if (held && !m_specs[Mic].modifierOnly() && typingInOurWindow()) return;
     m_pttDown = held;
     emit pttChanged(held);
+}
+
+// ---------- прозрачность вынесенных окон ----------
+
+void GlobalHotkeys::syncFade() {
+    const HotkeySpec& s = m_specs[Fade];
+    const bool held = m_popouts && !m_capture && heldNow(s);
+    if (held == m_fadeDown) return;
+    // Буква, назначенная прозрачностью, в поле ввода остаётся буквой.
+    if (held && !s.modifierOnly() && typingInOurWindow()) return;
+    m_fadeDown = held;
+    m_wheelRest = 0;
+    if (held) m_wheel->arm(s);
+    else m_wheel->disarm();
+}
+
+void GlobalHotkeys::onWheel(int delta) {
+    if (!m_popouts) return;
+    // Аккорд потрачен на колесо: если на те же клавиши назначено что-то ещё
+    // (одиночным нажатием), на отпускании оно сработать не должно.
+    m_chordDirty = true;
+    // Пять процентов на щелчок. Плавные колёса и тачпады шлют доли щелчка —
+    // их копим, а не выбрасываем.
+    m_wheelRest += delta * 5;
+    const int percent = m_wheelRest / WHEEL_DELTA;
+    if (!percent) return;
+    m_wheelRest -= percent * WHEEL_DELTA;
+    emit fadeWheel(percent);
 }
 
 void GlobalHotkeys::finishCapture(const HotkeySpec& spec) {

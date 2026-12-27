@@ -145,7 +145,11 @@ public:
     // после подтверждения сервера — VideoEngine слушает screenChanged.
     Q_INVOKABLE void setScreenShare(bool on);
     Q_INVOKABLE void leave();
-    Q_INVOKABLE void sendChat(const QString& text);
+    // Отправить текст. Длинный уходит несколькими сообщениями подряд (сервер
+    // держит в одном две тысячи знаков, см. ChatMarkup::split). false — не
+    // отправлено ничего: пусто либо длиннее, чем прилично слать текстом (об
+    // этом скажет chatImageFailed), — черновик тогда терять нельзя.
+    Q_INVOKABLE bool sendChat(const QString& text);
     // Отправить картинку. url — то, что дал FileDialog (file:///…).
     // Ужимание и шифрование считаются в стороне от GUI-потока: декод и
     // масштаб снимка с телефона — это сотни миллисекунд, а окно в это время
@@ -251,6 +255,10 @@ private:
     QSet<qint64> m_recvMuted[RecvLaneCount];
     QJsonObject m_recvSent;             // что сервер знает о нашей подписке
     bool m_serverRecv = false;          // сервер понимает подписку
+    // Самое длинное сообщение, знаков (join_ok.chat_text_max). Старый сервер
+    // предела не называет, а текст молча обрезает на двух тысячах.
+    static constexpr int kOldServerTextMax = 2000;
+    int m_chatTextMax = kOldServerTextMax;
     quint8 m_demand = 0x0F;             // спрос на наши полосы (бит = RecvLane)
 
     QString m_roomCode, m_name, m_roomPass;

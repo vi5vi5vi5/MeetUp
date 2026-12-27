@@ -33,12 +33,17 @@ public:
         TextRole, TimeRole, SelfRole, LockedRole,
         ImageRole, ImageLockedRole, ImageDroppedRole,
         ImageWidthRole, ImageHeightRole,
+        SenderRole, KeyRole, GroupFirstRole, GroupLastRole,
     };
 
     struct Row {
         QString author;
         QString time;
         bool self = false;
+        // Кто и когда — для группировки (см. groupFirst). Имя на эту роль не
+        // годится: двое «Саш» в комнате слиплись бы в одного.
+        qint64 senderId = 0;
+        qint64 tsMs = 0;
 
         // Как пришло с сервера. Держим, потому что ключ могут ввести уже
         // после сообщения — тогда лента перечитывается этими строками.
@@ -76,6 +81,16 @@ public:
 
     bool isEmpty() const { return m_rows.isEmpty(); }
 
+    // Реплики одного человека подряд — одна группа: имя и время говорит только
+    // первая, аватар стоит только у последней. Больше пяти минут тишины группу
+    // рвут — иначе у вечернего сообщения значилось бы утреннее время.
+    static constexpr qint64 kGroupGapMs = 5 * 60 * 1000;
+
 private:
+    // Соседи в ленте: older — предыдущее по времени (индекс больше).
+    static bool sameGroup(const Row& newer, const Row& older);
+    bool groupFirst(int row) const;
+    bool groupLast(int row) const;
+
     QList<Row> m_rows;
 };

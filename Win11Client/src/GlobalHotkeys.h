@@ -5,6 +5,7 @@
 #include "HotkeySpec.h"
 
 class MediaSettings;
+class WheelHook;
 
 // Глобальные горячие клавиши (M8). Бинды нужны именно тогда, когда окно не в
 // фокусе: человек демонстрирует экран из другой программы и хочет выключить
@@ -38,11 +39,19 @@ class MediaSettings;
 // вместо него идёт pttChanged(true/false) по фактическому состоянию клавиш.
 // Аккорд из одних модификаторов в рации срабатывает сразу на нажатии — ждать
 // отпускания, чтобы открыть микрофон, было бы бессмысленно.
+//
+// ПРОЗРАЧНОСТЬ ВЫНЕСЕННЫХ ОКОН (Fade) — тоже на удержание: пока клавиша
+// зажата, колесо мыши крутит прозрачность, а средняя кнопка включает «клики
+// насквозь». Колесо в это время у чужих окон отбирается (см. WheelHook), иначе
+// вместе с чатом менялся бы масштаб страницы под ним. Клавиша живёт, только
+// пока есть хоть одно вынесенное окно (setPopouts): без них отбирать у человека
+// Ctrl+Alt+колесо не за что. От курсора в поле ввода она не зависит — чат как
+// раз и держат открытым, пока печатают в другом месте.
 class GlobalHotkeys : public QObject {
     Q_OBJECT
 public:
     // Порядок задаёт и порядок в m_specs, и порядок разбора в fire().
-    enum Action { Mic = 0, Sound, Cam, Share, Full, Leave, ActionCount };
+    enum Action { Mic = 0, Sound, Cam, Share, Full, Leave, Fade, Through, ActionCount };
 
     explicit GlobalHotkeys(MediaSettings* settings, QObject* parent = nullptr);
     ~GlobalHotkeys() override;
@@ -50,6 +59,9 @@ public:
     // Слушаем клавиши, только пока активны: конференция открыта и не идёт
     // назначение клавиши (иначе бинд перехватывал бы сам себя при захвате).
     Q_INVOKABLE void setActive(bool active);
+    // Есть ли вынесенные окна: клавиши прозрачности и «кликов насквозь» нужны
+    // только им и слушаются независимо от setActive.
+    Q_INVOKABLE void setPopouts(bool any);
 
     // Назначение клавиши в настройках. Событий Qt для этого не хватает —
     // одинокий модификатор со стороной в них не выражается, — поэтому аккорд
@@ -73,6 +85,11 @@ signals:
     void leaveHotkey();
     // Рация: клавиша микрофона зажата (true) или отпущена (false).
     void pttChanged(bool down);
+    // Клавиша прозрачности зажата, и крутят колесо: на сколько процентов
+    // изменить непрозрачность (вверх — плюс).
+    void fadeWheel(int percent);
+    // «Клики насквозь»: своя клавиша или средняя кнопка при зажатой Fade.
+    void throughHotkey();
     void captured(const QString& text);
 
 private:
@@ -83,6 +100,7 @@ private:
     void resetChord();              // забыть, что было зажато
 
     void onKey(quint32 vk, bool down);
+    void dropStale(quint32 pressedBit);   // забыть залипшие клавиши
     void endChord();                // отпущен последний модификатор аккорда
     void fire(const HotkeySpec& pressed);
     void finishCapture(const HotkeySpec& spec);
@@ -92,6 +110,9 @@ private:
     // слушали ввод).
     bool pttHeld() const;
     void syncPtt();                 // сверить состояние клавиш с сигналом
+    bool heldNow(const HotkeySpec& s) const;   // бинд зажат прямо сейчас
+    void syncFade();                // поставить или снять перехват колеса
+    void onWheel(int delta);
     // Окно приложения в фокусе и человек печатает — бинд с обычной клавишей
     // тогда не наш: клавиша должна дойти до поля ввода и только туда.
     bool typingInOurWindow() const;
@@ -102,6 +123,10 @@ private:
     bool m_capture = false;
     bool m_ptt = false;             // режим рации включён в настройках
     bool m_pttDown = false;         // …и клавиша сейчас зажата
+    bool m_popouts = false;         // есть вынесенные окна
+    bool m_fadeDown = false;        // клавиша прозрачности зажата, колесо наше
+    int  m_wheelRest = 0;           // недокрученный остаток (плавные колёса)
+    WheelHook* m_wheel = nullptr;
 
     void* m_hwnd = nullptr;         // окно-приёмник сырого ввода (HWND)
     bool m_listening = false;

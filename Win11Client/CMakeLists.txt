@@ -2,7 +2,7 @@
 # RC — ради resources/app.rc: значок .exe (панель задач, Alt+Tab, ярлык).
 # Без него CMake не знает, чем собирать .rc, и молча его пропустит.
 # C — ради third_party/rnnoise: шумоподавление написано на чистом C.
-project(Win11Client VERSION 1.15 LANGUAGES C CXX RC)
+project(Win11Client VERSION 1.16 LANGUAGES C CXX RC)
 
 # ---- MeetUp Win11 client ----------------------------------------------------
 # Qt6/QML desktop client for the MeetUp conference server.
@@ -179,6 +179,18 @@ add_executable(ferry-send-tool EXCLUDE_FROM_ALL
 )
 target_link_libraries(ferry-send-tool PRIVATE ferry-cng Qt6::Core Qt6::Network Qt6::WebSockets)
 
+# Разметка чата: разбор, подсветка кода и разрезание длинных сообщений.
+#   cmake --build out/build/debug --target chat-markup-test
+add_executable(chat-markup-test EXCLUDE_FROM_ALL
+    tests/ChatMarkupTest.cpp
+    src/ChatMarkup.cpp
+    src/ChatMarkup.h
+)
+target_link_libraries(chat-markup-test PRIVATE Qt6::Core Qt6::Gui)
+if(MSVC)
+    target_compile_options(chat-markup-test PRIVATE /utf-8)
+endif()
+
 qt_add_executable(Win11Client
     src/main.cpp
     src/SysBridge.cpp
@@ -186,8 +198,10 @@ qt_add_executable(Win11Client
     src/MediaSettings.cpp
     src/ScreenSources.cpp
     src/GlobalHotkeys.cpp
+    src/WheelHook.cpp
     src/PipHelper.cpp
     src/HotkeySpec.cpp
+    src/ChatMarkup.cpp
     src/net/ApiClient.cpp
     src/net/AuthController.cpp
     src/net/RoomController.cpp
@@ -273,6 +287,14 @@ qt_add_qml_module(Win11Client
         qml/LockPlate.qml
         qml/PeerVolumePopup.qml
         qml/ChatMessage.qml
+        qml/ChatCode.qml
+        qml/ChatTool.qml
+        qml/ChatView.qml
+        qml/ChatPipWindow.qml
+        qml/ChatPoppedPlate.qml
+        qml/DotField.qml
+        qml/ImageLightbox.qml
+        qml/MiniStage.qml
         qml/LinkPreviewCard.qml
         qml/FerryStyle.qml
         qml/FerryScene.qml
@@ -297,6 +319,8 @@ qt_add_qml_module(Win11Client
         qml/PipVolume.qml
         qml/PoppedPlate.qml
         qml/PipWindow.qml
+        qml/PipEdges.qml
+        qml/PipOsd.qml
         qml/LoginScreen.qml
         qml/RegisterScreen.qml
         qml/AnonLobbyScreen.qml
@@ -361,6 +385,13 @@ qt_add_qml_module(Win11Client
         resources/icons/app-window.svg
         resources/icons/file.svg
         resources/icons/folder.svg
+        resources/icons/smile.svg
+        resources/icons/arrow-up.svg
+        resources/icons/arrow-down.svg
+        resources/icons/reply.svg
+        resources/icons/code.svg
+        resources/icons/click-through.svg
+        resources/icons/opacity.svg
         # Знак: две готовые заготовки под тему (см. BrandMark.qml).
         resources/brand/meetup-mark-light.svg
         resources/brand/meetup-mark-dark.svg

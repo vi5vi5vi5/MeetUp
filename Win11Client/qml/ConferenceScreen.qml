@@ -157,6 +157,52 @@ Item {
     readonly property bool sideDocked: inRoom && width > 900 && !fullScreen && !theater
     property bool panelOpen: false
 
+    // Чат развёрнут широко: лента занимает почти всё окно, сцена сжимается в
+    // колонку справа (MiniStage). На узком окне сжимать некуда — чат ложится
+    // поверх сцены целиком. На вкладке «Участники» широкой нечего показывать —
+    // панель сама возвращается к обычной ширине.
+    property bool chatWide: false
+    readonly property bool chatWideNow: chatWide && activeTab === 0 && !chatPopped
+    readonly property bool stageMini: chatWideNow && sideDocked
+    // Ширина обычной сцены: карточка чата и поля вокруг неё.
+    readonly property int sideSpan: 392 + 12
+
+    // Разговор, общий для чата в панели и чата в окне: живёт дольше любого из
+    // них, поэтому недописанное переезжает вместе с чатом.
+    QtObject {
+        id: chatSession
+        property string draft: ""
+        property string replyAuthor: ""
+        property string replyText: ""
+        property int unread: 0
+        property string lastLang: "cpp"
+    }
+
+    // ---- Чат в окне поверх всех ----
+    property bool chatPopped: false
+    function chatPopOut() {
+        root.ensureVisible()
+        root.chatPopped = true
+    }
+    function chatPopIn() {
+        root.chatPopped = false
+        root.activeTab = 0
+    }
+    // Окно, вынесенное рукой, обязано появиться на глазах: с прошлого раза
+    // могла остаться почти нулевая видимость, и кнопка «не сработала» бы.
+    function ensureVisible() { if (AV.pipOpacity < 15) AV.pipOpacity = 100 }
+
+    // Диалог выбора файлов открывается над тем окном, где его попросили:
+    // главное может быть свёрнуто.
+    function pickFor(dialog, win) {
+        dialog.parentWindow = win ? win : root.Window.window
+        dialog.open()
+    }
+
+    // Человек печатает в чате — в панели или в окне.
+    readonly property bool chatTyping: (chatDock.item !== null && chatDock.item.typing)
+                                       || (chatPip.object !== null && chatPip.object.typing)
+
     // Закрепление участника: он крупно на сцене, остальные — плёнкой сверху.
     property var pinnedId: null
     function togglePin(id) { pinnedId = (pinnedId === id ? null : id) }
@@ -190,6 +236,7 @@ Item {
     // такое закрывается само, когда MeetUp развернули обратно.
     function pipOpen(kind, pid, auto) {
         if (!pid || root.isPopped(kind, pid)) return
+        root.ensureVisible()
         // Полноэкранный показ демонстрации, которую выносят, остался бы
         // во весь экран с заглушкой вместо картинки.
         if (kind === "screen" && root.theater) root.toggleTheater()
@@ -261,7 +308,7 @@ Item {
     onPageCountChanged: if (page > pageCount - 1) page = Math.max(0, pageCount - 1)
 
     // Что рисуем в сетке (в режиме сцены — ничего, там свои плитки).
-    readonly property var pageItems: stageMode ? []
+    readonly property var pageItems: stageMode || stageMini ? []
         : tileItems.slice(curPage * perPage, curPage * perPage + perPage)
     // Ровно три плитки — «дизайнерская» раскладка, как у веба на широком
     // экране: первая крупно слева на всю высоту, две другие столбиком справа.
@@ -272,10 +319,10 @@ Item {
     // на лицо — видишь лицо (так же и в вебе), нажал ещё раз — вернулся экран.
     // Из полного списка, не из отфильтрованного: закреплённый выключил камеру
     // — сцена не должна опустеть из-за фильтра «без видео».
-    readonly property var pinnedItems: pinnedId === null ? []
+    readonly property var pinnedItems: pinnedId === null || stageMini ? []
         : Conf.participants.filter(function (p) { return p.id === root.pinnedId })
     // Плёнка: при закреплении — все, кроме закреплённого, иначе все.
-    readonly property var filmItems: !stageMode ? []
+    readonly property var filmItems: !stageMode || stageMini ? []
         : (pinnedId !== null
             ? tileItems.filter(function (p) { return p.id !== root.pinnedId })
             : tileItems)
@@ -307,7 +354,7 @@ Item {
         }
         // Закреплённый участник ушёл — снимаем закрепление, иначе сцена пуста.
         function onParticipantsChanged() {
-            if (root.pinnedId !== null && root.pinnedItems.length === 0)
+            if (root.pinnedId !== null && root.personById(root.pinnedId) === null)
                 root.pinnedId = null
         }
         // Началась демонстрация — показываем её, а не чьё-то закреплённое лицо
@@ -362,6 +409,7 @@ Item {
         settings.current = "SettingsCrypto.qml"
         settings.open = true
     }
+    function openSettings() { settings.open = true }
 
     // ---------------------------------------------------------------- Звуки
     // Каталог и правила «когда молчать» живут в C++ (src/media/UiSounds.cpp);
@@ -380,7 +428,7 @@ Item {
 
     // Чат виден целиком — условие повторяет видимость самой панели (см. side).
     readonly property bool chatVisible:
-        inRoom && (sideDocked || panelOpen) && !theater && activeTab === 0
+        inRoom && !chatPopped && (sideDocked || panelOpen) && !theater && activeTab === 0
 
     // Приходы и уходы в большой комнате идут потоком и превращаются в шум: на
     // десятерых важно, что кто-то пришёл, а не кто именно.
@@ -402,7 +450,11 @@ Item {
             // Чат на виду и окно в фокусе — сообщение уже прочитано глазами, и
             // звук был бы дублем. В свёрнутом окне он, наоборот, единственный
             // способ узнать о сообщении.
-            if (root.chatVisible && Window.active) return
+            if (root.chatVisible && root.Window.active) return
+            // В вынесенном чате сообщение видно и из другой программы, но
+            // звук нужен: на него и поворачивают голову. Молчим, только когда
+            // человек сам сейчас печатает в этом окне.
+            if (chatPip.object && chatPip.object.typing) return
             Sfx.play("message")
         }
     }
@@ -414,7 +466,7 @@ Item {
     // клавиши принадлежат тексту), но здесь это видно явно и дёшево. В другом
     // приложении заглушать нечего — там бинд и должен срабатывать, ради этого
     // всё и делалось.
-    readonly property bool hotkeysActive: !settings.open && !chatInput.activeFocus
+    readonly property bool hotkeysActive: !settings.open && !root.chatTyping
     onHotkeysActiveChanged: Hotkeys.setActive(hotkeysActive)
 
     Component.onCompleted: {
@@ -465,6 +517,62 @@ Item {
         // событий (см. GlobalHotkeys::pttHeld), поэтому залипнуть открытым
         // микрофон не может даже на потерянном отпускании.
         function onPttChanged(down) { root.setMic(down) }
+        // Зажата клавиша прозрачности, крутят колесо.
+        function onFadeWheel(percent) {
+            AV.pipOpacity = Math.max(0, Math.min(100, AV.pipOpacity + percent))
+            const v = AV.pipOpacity
+            osd.flash("opacity", v === 0 ? "Окна невидимы" : "Видимость окон " + v + " %",
+                      v === 0 ? "Вернуть — " + Hotkeys.label(AV.keyFade) + " + колесо вверх"
+                      : v <= 5 ? "Клики проходят насквозь" : "", v)
+        }
+        function onThroughHotkey() { root.sayThrough(PipHelper.toggleThroughAll()) }
+    }
+
+    // ---- Прозрачность и «клики насквозь» вынесенных окон ----
+    // Клавиши для них слушаются, только пока есть хоть одно такое окно.
+    Connections {
+        target: PipHelper
+        function onCountChanged() { Hotkeys.setPopouts(PipHelper.count > 0) }
+    }
+    readonly property string fadeHint: AV.keyFade === "" ? ""
+        : Hotkeys.label(AV.keyFade) + " + колесо — видимость окон, "
+          + Hotkeys.label(AV.keyFade) + " + средняя кнопка — клики насквозь"
+    // Включить «насквозь» можно кнопкой на окне, а выключить на нём же — уже
+    // нет: кнопка клика не получит. Поэтому сразу говорим, чем вернуть.
+    function sayThrough(on) {
+        const key = AV.keyThrough !== "" ? Hotkeys.label(AV.keyThrough)
+                  : AV.keyFade !== "" ? Hotkeys.label(AV.keyFade) + " + средняя кнопка мыши"
+                  : "кнопка «Вернуть сюда» в окне MeetUp"
+        osd.flash("click-through", on ? "Клики проходят насквозь" : "Окна снова ловят клики",
+                  on ? "Выключить — " + key : "", -1)
+    }
+    PipOsd { id: osd }
+
+    // Чат в окне. Instantiator по той же причине, что и у видео ниже: окно —
+    // не элемент сцены.
+    Instantiator {
+        id: chatPip
+        active: root.chatPopped
+        model: 1
+        delegate: ChatPipWindow {
+            id: chatWin
+            session: chatSession
+            roomTitle: Conf.roomTitle
+            hostWindow: root.Window.window
+            onReturnRequested: root.chatPopIn()
+            onThroughRequested: { PipHelper.setThrough(chatWin, true); root.sayThrough(true) }
+            onShowMainRequested: PipHelper.bringToFront(root.Window.window)
+            onImageRequested: root.pickFor(imagePicker, chatWin)
+            onFilesRequested: root.pickFor(ferryFiles, chatWin)
+            onFolderRequested: root.pickFor(ferryFolder, chatWin)
+            // Лист отправки живёт в главном окне: размеры, срок, пароль —
+            // этому нужно место.
+            onFilesDropped: function (urls) { root.draftFerry(urls) }
+        }
+    }
+    function draftFerry(urls) {
+        ferrySheet.draft = Ferry.prepare(urls)
+        if (root.chatPopped) PipHelper.bringToFront(root.Window.window)
     }
 
     // ---------------------------------------------------------------- Side panel
@@ -480,392 +588,66 @@ Item {
     Rectangle {
         id: side
         visible: root.inRoom && (root.sideDocked || root.panelOpen) && !root.theater
-        z: root.sideDocked ? 0 : 90
-        anchors { top: parent.top; bottom: parent.bottom; right: parent.right }
-        width: root.sideDocked ? 340 : Math.min(root.width - 40, 360)
+        // Едет — значит поверх сцены; встала — рядом с ней (уведомления сцены
+        // должны быть видны и над широким чатом).
+        z: !root.sideDocked ? 90 : _t > 0 && _t < 1 ? 1 : 0
+        anchors { top: parent.top; bottom: parent.bottom; margins: 12 }
+        radius: 24
         color: Theme.surface
+        border.width: 1
+        border.color: Theme.border
 
-        Rectangle {
-            anchors.top: parent.top; anchors.bottom: parent.bottom; anchors.left: parent.left
-            width: 1; color: Theme.border
-        }
+        // Карточка у правого края — либо чат, развёрнутый широко, слева от
+        // сжатой сцены. Едет не x и не width, а доля пути между двумя
+        // положениями: так за краем окна карточка идёт сразу, а не догоняет
+        // его с опозданием.
+        property real _t: root.chatWideNow ? 1 : 0
+        Behavior on _t { NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
+        readonly property real _narrowW: root.sideDocked ? 392 : Math.min(root.width - 40, 392)
+        readonly property real _wideW: root.sideDocked ? root.width - 356 : root.width - 24
+        width: Math.round(_narrowW + (_wideW - _narrowW) * _t)
+        x: Math.round((root.width - 12 - _narrowW) + (12 - (root.width - 12 - _narrowW)) * _t)
 
-        // Tabs
-        Row {
-            id: tabs
-            height: 60
-            anchors { top: parent.top; left: parent.left; right: parent.right }
-            anchors.leftMargin: Theme.padPanel
-            // На узком окне справа сидит крестик — оставляем ему место.
-            anchors.rightMargin: root.sideDocked ? Theme.padPanel : 52
-            spacing: 8
-
-            Repeater {
-                model: [ { label: "Чат", idx: 0 }, { label: "Участники", idx: 1 } ]
-                delegate: Rectangle {
-                    required property var modelData
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: tabLabel.implicitWidth + 28
-                    height: 34
-                    radius: Theme.radiusPill
-                    color: root.activeTab === modelData.idx ? Theme.accent : "transparent"
-                    Text {
-                        id: tabLabel
-                        anchors.centerIn: parent
-                        // Числа в подписях, как у веба: сколько людей в комнате —
-                        // не открывая вкладку, и сколько сообщений пропущено, пока
-                        // смотрели участников. Считаются здесь, а не в модели
-                        // вкладок: пересборка модели пересоздала бы обе кнопки.
-                        text: modelData.idx === 1
-                            ? modelData.label + " (" + Conf.participants.length + ")"
-                            : modelData.label + (chatTab.unread > 0 && root.activeTab !== 0
-                                                 ? " (" + chatTab.unread + ")" : "")
-                        color: root.activeTab === modelData.idx ? Theme.accentFg : Theme.textMuted
-                        font.family: Theme.uiFont
-                        font.pixelSize: Theme.textSm
-                        font.weight: Font.Bold
-                    }
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.activeTab = modelData.idx
-                    }
-                }
-            }
-        }
-        IconButton {            // закрыть выехавшую панель (узкое окно)
-            visible: !root.sideDocked
-            anchors.right: parent.right
-            anchors.rightMargin: Theme.padPanel
-            anchors.top: parent.top
-            anchors.topMargin: 10
-            size: "sm"
-            icon: "x"
-            onClicked: root.panelOpen = false
-        }
-
-        Rectangle {
-            anchors.top: tabs.bottom; anchors.left: parent.left; anchors.right: parent.right
-            height: 1; color: Theme.border
-        }
+        // Под карточкой — сцена или её затемнение: нажатия мимо кнопок туда
+        // проваливаться не должны.
+        MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; onWheel: {} }
 
         // ---- Chat tab ----
-        Item {
-            id: chatTab
-            visible: root.activeTab === 0
-            anchors { top: tabs.bottom; left: parent.left; right: parent.right; bottom: parent.bottom }
-
-            // Сколько сообщений пришло, пока человек читал старое. Правильное
-            // поведение ленты (не дёргать читающего) само по себе создаёт
-            // пробел: о новых сообщениях он бы попросту не узнал.
-            property int unread: 0
-
-            // Перетащили файлы на чат: одна картинка уходит обычным
-            // сообщением, как раньше; всё остальное — через лист Ferry.
-            DropArea {
-                id: chatDrop
-                anchors.fill: parent
-                z: 50
-                enabled: Conf.phase === "live"
-                property bool oneImage: false
-                onEntered: function (d) {
-                    d.accepted = d.hasUrls
-                    oneImage = d.hasUrls && d.urls.length === 1
-                               && /\.(png|jpe?g|gif|bmp|webp)$/i.test(String(d.urls[0]))
-                }
-                onDropped: function (d) {
-                    if (!d.hasUrls) return
-                    const urls = d.urls
-                    if (urls.length === 1 && /\.(png|jpe?g|gif|bmp|webp)$/i.test(String(urls[0])))
-                        Conf.sendImageFile(urls[0])
-                    else
-                        ferrySheet.draft = Ferry.prepare(urls)
-                    d.accept()
-                }
-                Rectangle {
-                    visible: chatDrop.containsDrag
-                    anchors.fill: parent
-                    anchors.margins: 10
-                    radius: Theme.radiusSm
-                    color: Qt.rgba(0, 0, 0, 0.55)
-                    border.width: 2
-                    border.color: Theme.accent
-                    Column {
-                        anchors.centerIn: parent
-                        width: parent.width - 40
-                        spacing: 6
-                        Text {
-                            width: parent.width
-                            horizontalAlignment: Text.AlignHCenter
-                            wrapMode: Text.Wrap
-                            text: chatDrop.oneImage ? "Отпустите — отправим картинкой"
-                                                    : "Отпустите — повезём через Ferry"
-                            color: "white"
-                            font.family: Theme.uiFont
-                            font.pixelSize: Theme.textMd
-                            font.weight: Font.DemiBold
-                        }
-                        Text {
-                            width: parent.width
-                            horizontalAlignment: Text.AlignHCenter
-                            wrapMode: Text.Wrap
-                            text: chatDrop.oneImage ? "Сожмём до " + Server.chatImageMaxKb + " КБ, как раньше"
-                                                    : "Файлы и папки любого размера, шифруем у вас"
-                            color: "#d0d0d0"
-                            font.family: Theme.uiFont
-                            font.pixelSize: Theme.textSm
-                        }
-                    }
-                }
+        // Чат живёт ровно в одном месте: либо здесь, либо в окне поверх всех.
+        Loader {
+            id: chatDock
+            anchors.fill: parent
+            visible: root.activeTab === 0 && !root.chatPopped
+            active: !root.chatPopped
+            sourceComponent: ChatView {
+                session: chatSession
+                wide: root.chatWideNow
+                shown: root.chatVisible
+                onImageRequested: root.pickFor(imagePicker, null)
+                onFilesRequested: root.pickFor(ferryFiles, null)
+                onFolderRequested: root.pickFor(ferryFolder, null)
+                onFilesDropped: function (urls) { ferrySheet.draft = Ferry.prepare(urls) }
+                onImageOpened: function (src) { lightbox.source = src }
             }
-
-            ListView {
-                id: chatList
-                anchors { top: parent.top; left: parent.left; right: parent.right; bottom: composer.top }
-                anchors.margins: Theme.padPanel
-                clip: true
-                spacing: 12
-                model: Conf.messages
-                boundsBehavior: Flickable.StopAtBounds
-
-                // Лента перевёрнута: индекс 0 — новейшее сообщение, и рисуется
-                // оно внизу экрана. Это не украшение, а способ вообще не иметь
-                // кода прокрутки: новые строки приходят с того края, к которому
-                // лента и так прижата, и держит её там сам ListView.
-                //
-                // Прямой порядок требовал считать «я внизу?» и «доехать до
-                // низа» через contentHeight, а он у списка с делегатами разной
-                // высоты — ОЦЕНКА (настоящие высоты известны только у созданных
-                // делегатов, прочие берутся по среднему). Стенд на сорока
-                // сообщениях валил такой подход в 4 сценариях из 9; здесь
-                // проходят все 9, и без единой строчки на прокрутку.
-                verticalLayoutDirection: ListView.BottomToTop
-                delegate: ChatMessage {
-                    required property var model
-                    width: chatList.width
-                    author: model.author
-                    text: model.text
-                    time: model.time
-                    self: model.self
-                    locked: model.locked
-                    image: model.image
-                    imageLocked: model.imageLocked
-                    imageDropped: model.imageDropped
-                    imageWidth: model.imageWidth
-                    imageHeight: model.imageHeight
-                    onImageClicked: function (src) { root.lightbox = src }
-                    // «Попросить в чате» из карточки Ferry: текст в поле ввода,
-                    // отправит человек сам — кнопка ничего не шлёт за него.
-                    onFerryAsk: function (text) {
-                        chatInput.text = text
-                        chatInput.forceActiveFocus()
-                    }
-                }
-
-                // Новейшее видно — счётчик непрочитанного ни к чему.
-                // В перевёрнутой ленте новейшее прижато к НИЗУ экрана, то есть
-                // к atYEnd (проверено отдельным опытом: индекс 0 в BottomToTop
-                // даёт atYEnd, хотя по модели это «начало»).
-                // …но только когда лента на виду: невидимая лента при вставке
-                // строки тоже дёргает atYEnd, а гасить счётчик, который никто не
-                // видел, значило бы потерять сообщение.
-                onAtYEndChanged: if (atYEnd && root.chatVisible) chatTab.unread = 0
-            }
-
-            // Пилюля «новые сообщения»: единственное, что нужно человеку,
-            // которого лента больше не дёргает, — знать, что он что-то
-            // пропустил, и вернуться одним нажатием.
-            Rectangle {
-                id: unreadPill
-                visible: chatTab.unread > 0
-                anchors.horizontalCenter: parent.horizontalCenter
-                anchors.bottom: composer.top
-                anchors.bottomMargin: 14
-                z: 5
-                width: pillRow.implicitWidth + 24
-                height: 32
-                radius: Theme.radiusPill
-                color: Theme.accent
-
-                Row {
-                    id: pillRow
-                    anchors.centerIn: parent
-                    spacing: 7
-                    AppIcon {
-                        anchors.verticalCenter: parent.verticalCenter
-                        name: "arrow-right"
-                        rotation: 90            // стрелки «вниз» в наборе нет
-                        size: 14
-                        color: Theme.accentFg
-                    }
-                    Text {
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: chatTab.unread === 1 ? "Новое сообщение"
-                                                   : "Новых сообщений: " + chatTab.unread
-                        color: Theme.accentFg
-                        font.family: Theme.uiFont
-                        font.pixelSize: Theme.textXs
-                        font.weight: Font.DemiBold
-                    }
-                }
-
-                HoverHandler { cursorShape: Qt.PointingHandCursor }
-                TapHandler {
-                    gesturePolicy: TapHandler.ReleaseWithinBounds
-                    onTapped: {
-                        // В перевёрнутой ленте начало модели — новейшее.
-                        chatList.positionViewAtBeginning()
-                        chatTab.unread = 0
-                    }
-                }
-            }
-
-            Connections {
-                target: Conf
-                function onChatArrived(self) {
-                    // Не прочитано и то, что пришло, пока лента была скрыта
-                    // (другая вкладка, убранная панель, полный экран), и то, что
-                    // пришло под читающего старое. Раньше считался только второй
-                    // случай: с вкладки «Участники» сообщения приходили молча.
-                    if (!self && (!root.chatVisible || !chatList.atYEnd)) chatTab.unread++
-                }
-            }
-            // Вернулись к ленте, и она прижата к новому краю — всё прочитано.
-            // Если человек стоял на старом, счётчик остаётся и пилюля ниже
-            // ведёт его к новому.
-            Connections {
-                target: root
-                function onChatVisibleChanged() {
-                    if (root.chatVisible && chatList.atYEnd) chatTab.unread = 0
-                }
-            }
-            Connections {
-                target: Conf.messages
-                function onModelReset() { chatTab.unread = 0 }
-            }
-
-            Rectangle {
-                id: composer
-                anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
-                height: composerRow.implicitHeight + 24
-                color: Theme.surface
-                Rectangle {
-                    anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right
-                    height: 1; color: Theme.border
-                }
-
-                RowLayout {
-                    id: composerRow
-                    anchors.fill: parent
-                    anchors.margins: 12
-                    spacing: 8
-                    IconButton {
-                        id: clipBtn
-                        size: "sm"; icon: "paperclip"; variant: "neutral"
-                        enabled: Conf.phase === "live"
-                        onClicked: attachMenu.open()
-
-                        // Скрепка — три дороги: картинка обычным сообщением, как
-                        // раньше, и файлы или папка через Ferry (доска «Лист
-                        // отправки», C). Это хром MeetUp — его шрифт и акцент.
-                        Popup {
-                            id: attachMenu
-                            y: -height - 10
-                            x: -4
-                            width: 300
-                            padding: 6
-                            background: Rectangle {
-                                color: Theme.surface
-                                radius: Theme.radiusSm
-                                border.width: 1
-                                border.color: Theme.border
-                            }
-                            contentItem: Column {
-                                spacing: 2
-                                Repeater {
-                                    model: [
-                                        { icon: "image", title: "Изображение",
-                                          sub: "Сожмём до " + Server.chatImageMaxKb + " КБ, как раньше", act: 0 },
-                                        { icon: "file", title: "Файлы через Ferry",
-                                          sub: "Любого размера, шифруем у вас", act: 1 },
-                                        { icon: "folder", title: "Папку через Ferry",
-                                          sub: "Дерево целиком, пустые папки тоже", act: 2 }
-                                    ]
-                                    delegate: Rectangle {
-                                        required property var modelData
-                                        width: 288
-                                        height: 52
-                                        radius: Theme.radiusSm
-                                        color: itemHover.hovered ? Theme.surface2 : "transparent"
-                                        HoverHandler { id: itemHover; cursorShape: Qt.PointingHandCursor }
-                                        TapHandler {
-                                            onTapped: {
-                                                attachMenu.close()
-                                                if (modelData.act === 0) imagePicker.open()
-                                                else if (modelData.act === 1) ferryFiles.open()
-                                                else ferryFolder.open()
-                                            }
-                                        }
-                                        AppIcon {
-                                            x: 12
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            name: modelData.icon
-                                            size: 18
-                                            color: Theme.textMuted
-                                        }
-                                        Column {
-                                            x: 44
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            spacing: 1
-                                            Text {
-                                                text: modelData.title
-                                                color: Theme.text
-                                                font.family: Theme.uiFont
-                                                font.pixelSize: Theme.textSm
-                                                font.weight: Font.DemiBold
-                                            }
-                                            Text {
-                                                text: modelData.sub
-                                                color: Theme.textMuted
-                                                font.family: Theme.uiFont
-                                                font.pixelSize: Theme.text2xs
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    AppInput {
-                        id: chatInput
-                        Layout.fillWidth: true
-                        placeholderText: "Сообщение…"
-                        enabled: Conf.phase === "live"
-                        onAccepted: { Conf.sendChat(chatInput.text); chatInput.text = ""; }
-                        // Ctrl+V со скриншотом отправляет картинку — так быстрее
-                        // всего показать, о чём речь. Если в буфере не картинка,
-                        // sendClipboardImage() отвечает false и вставка идёт
-                        // своим чередом, как обычный текст.
-                        Keys.onPressed: function (e) {
-                            if (e.key === Qt.Key_V && (e.modifiers & Qt.ControlModifier)
-                                && Conf.phase === "live" && Conf.sendClipboardImage())
-                                e.accepted = true
-                        }
-                    }
-                    IconButton {
-                        size: "sm"; icon: "send"; variant: "accent"
-                        enabled: Conf.phase === "live"
-                        onClicked: { Conf.sendChat(chatInput.text); chatInput.text = ""; }
-                    }
-                }
-            }
+        }
+        ChatPoppedPlate {
+            visible: root.activeTab === 0 && root.chatPopped
+            anchors.fill: parent
+            anchors.topMargin: 62
+            through: chatPip.object ? chatPip.object.through : false
+            fadeHint: root.fadeHint
+            onReturnRequested: root.chatPopIn()
+            onThroughToggled: function (on) { PipHelper.setThrough(chatPip.object, on) }
         }
 
         // ---- Participants tab ----
         ListView {
             visible: root.activeTab === 1
-            anchors { top: tabs.bottom; left: parent.left; right: parent.right; bottom: parent.bottom }
-            anchors.margins: 10
+            anchors.fill: parent
+            anchors.topMargin: 62
+            anchors.leftMargin: 10
+            anchors.rightMargin: 10
+            anchors.bottomMargin: 12
             clip: true
             spacing: 2
             model: Conf.participants
@@ -921,18 +703,123 @@ Item {
                 HoverHandler { id: hov }
             }
         }
+
+        // ---- Шапка: две стеклянные группы поверх ленты ----
+        Rectangle {
+            id: tabs
+            anchors { left: parent.left; top: parent.top; margins: 12 }
+            width: tabsRow.implicitWidth + 8
+            height: 46
+            radius: 18
+            color: Theme.glass
+            border.width: 1
+            border.color: Theme.borderStrong
+            Row {
+                id: tabsRow
+                anchors.centerIn: parent
+                Repeater {
+                    model: [ { label: "Чат", idx: 0 }, { label: "Участники", idx: 1 } ]
+                    delegate: Rectangle {
+                        id: tab
+                        required property var modelData
+                        readonly property bool current: root.activeTab === modelData.idx
+                        width: tabLabel.implicitWidth + (modelData.idx === 0 ? 32 : 26)
+                        height: 38
+                        radius: 14
+                        color: current ? Theme.accent : tabMa.containsMouse ? Theme.surface3 : "transparent"
+                        Behavior on color { ColorAnimation { duration: Theme.durFast } }
+                        Text {
+                            id: tabLabel
+                            anchors.centerIn: parent
+                            // Числа в подписях, как у веба: сколько людей в комнате —
+                            // не открывая вкладку, и сколько сообщений пропущено, пока
+                            // смотрели участников. Считаются здесь, а не в модели
+                            // вкладок: пересборка модели пересоздала бы обе кнопки.
+                            text: tab.modelData.idx === 1
+                                ? tab.modelData.label + " " + Conf.participants.length
+                                : tab.modelData.label + (chatSession.unread > 0 && !tab.current
+                                                         ? " " + chatSession.unread : "")
+                            color: tab.current ? Theme.accentFg : Theme.text
+                            font.family: Theme.uiFont
+                            font.pixelSize: Theme.textSm
+                            font.weight: Font.Bold
+                        }
+                        MouseArea {
+                            id: tabMa
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.activeTab = tab.modelData.idx
+                        }
+                    }
+                }
+            }
+        }
+        Rectangle {
+            anchors { right: parent.right; top: parent.top; margins: 12 }
+            visible: (root.activeTab === 0 && !root.chatPopped) || !root.sideDocked
+            width: sideButtons.implicitWidth + 8
+            height: 46
+            radius: 18
+            color: Theme.glass
+            border.width: 1
+            border.color: Theme.borderStrong
+            Row {
+                id: sideButtons
+                anchors.centerIn: parent
+                ChatTool {
+                    visible: root.activeTab === 0 && !root.chatPopped
+                    icon: "pip"
+                    tip: "В окно поверх всех"
+                    onClicked: root.chatPopOut()
+                }
+                ChatTool {
+                    visible: root.activeTab === 0 && !root.chatPopped
+                    icon: root.chatWideNow ? "minimize" : "maximize"
+                    tip: root.chatWideNow ? "Свернуть чат" : "Развернуть чат"
+                    onClicked: root.chatWide = !root.chatWide
+                }
+                ChatTool {
+                    visible: root.activeTab === 0 && !root.chatPopped
+                    icon: "more"
+                    tip: "История чата"
+                    soon: true
+                }
+                ChatTool {            // закрыть выехавшую панель (узкое окно)
+                    visible: !root.sideDocked
+                    icon: "x"
+                    tip: "Закрыть"
+                    onClicked: root.panelOpen = false
+                }
+            }
+        }
+    }
+
+    // Сжатая сцена справа от широкого чата. Loader: пока её нет, не должно
+    // быть и её привязок к видео.
+    Loader {
+        active: root.stageMini
+        visible: active
+        z: -1                       // карточка чата, разворачиваясь, едет над ней
+        anchors { top: parent.top; bottom: parent.bottom; right: parent.right; margins: 12 }
+        width: 320
+        sourceComponent: MiniStage { host: root }
+        opacity: side._t
     }
 
     // ------------------------------------------------------------------- Stage
     Item {
         id: stage
         anchors { top: parent.top; bottom: parent.bottom; left: parent.left }
-        anchors.right: root.sideDocked ? side.left : parent.right
+        anchors.right: parent.right
+        anchors.rightMargin: root.stageMini ? 344 : root.sideDocked ? root.sideSpan : 0
 
         // Top bar
         Item {
             id: confbar
-            visible: !root.theater          // показ демонстрации — без шапки
+            // Показ демонстрации — без шапки; при широком чате она своя, у
+            // сжатой сцены.
+            visible: !root.theater && !root.stageMini
             height: visible ? 68 : 0
             anchors { top: parent.top; left: parent.left; right: parent.right }
             anchors.leftMargin: Theme.padStage
@@ -995,7 +882,7 @@ Item {
         // ---- Обычный режим: сетка плиток, страницами по девять ----
         GridLayout {
             id: grid
-            visible: !root.stageMode
+            visible: !root.stageMode && !root.stageMini
             anchors { top: confbar.bottom; left: parent.left; right: parent.right; bottom: parent.bottom }
             anchors.leftMargin: Theme.padStage
             anchors.rightMargin: Theme.padStage
@@ -1044,7 +931,7 @@ Item {
         // «Интерфейса» всех спрятали. Пустая сцена без слова читается как
         // обрыв связи — говорим, что случилось на самом деле.
         Text {
-            visible: !root.stageMode && root.inRoom && root.pageItems.length === 0
+            visible: !root.stageMode && !root.stageMini && root.inRoom && root.pageItems.length === 0
             anchors.centerIn: grid
             width: Math.min(grid.width - 40, 420)
             horizontalAlignment: Text.AlignHCenter
@@ -1060,7 +947,7 @@ Item {
         // ---- Режим сцены: плёнка сверху, крупно — экран или закреплённый ----
         // В полноэкранном показе поля обнуляются: демонстрация занимает всё.
         ColumnLayout {
-            visible: root.stageMode
+            visible: root.stageMode && !root.stageMini
             anchors { top: confbar.bottom; left: parent.left; right: parent.right; bottom: parent.bottom }
             anchors.leftMargin: root.theater ? 0 : Theme.padStage
             anchors.rightMargin: root.theater ? 0 : Theme.padStage
@@ -1118,7 +1005,7 @@ Item {
                 // fillHeight честно забирает свою долю высоты — из-за этого
                 // закреплённый участник и оказывался в нижней половине сцены.
                 visible: root.screenActive && root.pinnedId === null
-                active: root.screenActive && root.pinnedId === null
+                active: root.screenActive && root.pinnedId === null && !root.stageMini
                 sourceComponent: ScreenStage {
                     sid: root.stageSid
                     isSelf: root.stageSelf
@@ -1169,7 +1056,7 @@ Item {
 
         // ---- Точки страниц: только в сетке и только если страниц больше одной
         Row {
-            visible: !root.stageMode && root.pageCount > 1
+            visible: !root.stageMode && !root.stageMini && root.pageCount > 1
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 108
@@ -1199,7 +1086,7 @@ Item {
         // поверх первой и последней колонки (34 px от края, как .gridwrap веба),
         // а не отнимает у сетки ширину: плитки под ней и так с полями.
         IconButton {
-            visible: !root.stageMode && root.pageCount > 1
+            visible: !root.stageMode && !root.stageMini && root.pageCount > 1
             anchors.left: parent.left
             anchors.leftMargin: 34
             anchors.verticalCenter: grid.verticalCenter
@@ -1212,7 +1099,7 @@ Item {
             onClicked: root.page = root.curPage - 1
         }
         IconButton {
-            visible: !root.stageMode && root.pageCount > 1
+            visible: !root.stageMode && !root.stageMini && root.pageCount > 1
             anchors.right: parent.right
             anchors.rightMargin: 34
             anchors.verticalCenter: grid.verticalCenter
@@ -1229,14 +1116,14 @@ Item {
         // ползунок чувствительности листал бы участников.
         Shortcut {
             sequences: ["Left"]
-            enabled: root.inRoom && !root.stageMode && root.pageCount > 1
-                     && !settings.open && !peerVolume.open && !chatInput.activeFocus
+            enabled: root.inRoom && !root.stageMode && !root.stageMini && root.pageCount > 1
+                     && !settings.open && !peerVolume.open && !root.chatTyping
             onActivated: root.page = Math.max(0, root.curPage - 1)
         }
         Shortcut {
             sequences: ["Right"]
-            enabled: root.inRoom && !root.stageMode && root.pageCount > 1
-                     && !settings.open && !peerVolume.open && !chatInput.activeFocus
+            enabled: root.inRoom && !root.stageMode && !root.stageMini && root.pageCount > 1
+                     && !settings.open && !peerVolume.open && !root.chatTyping
             onActivated: root.page = Math.min(root.pageCount - 1, root.curPage + 1)
         }
 
@@ -1255,7 +1142,7 @@ Item {
             // Непрочитанное — числом в углу (badge-n у веба): панель убрана,
             // и без числа человек узнал бы о сообщении только открыв её.
             Rectangle {
-                visible: chatTab.unread > 0
+                visible: chatSession.unread > 0
                 anchors.right: parent.right
                 anchors.top: parent.top
                 anchors.margins: -6
@@ -1266,7 +1153,7 @@ Item {
                 Text {
                     id: fabCount
                     anchors.centerIn: parent
-                    text: chatTab.unread > 99 ? "99+" : chatTab.unread
+                    text: chatSession.unread > 99 ? "99+" : chatSession.unread
                     color: Theme.accentFg
                     font.family: Theme.uiFont
                     font.pixelSize: Theme.text2xs
@@ -1277,7 +1164,7 @@ Item {
 
         // Floating dock
         ControlDock {
-            visible: !root.theater
+            visible: !root.theater && !root.stageMini
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 26
@@ -1521,6 +1408,7 @@ Item {
     Instantiator {
         model: pipModel
         delegate: PipWindow {
+            id: pipWin
             required property string pkey
             required property string pkind
             required property var ppid
@@ -1546,6 +1434,7 @@ Item {
 
             onReturnRequested: root.pipClose(pkind, ppid)
             onTouched: root.pipAdopt(pkey)
+            onThroughRequested: { PipHelper.setThrough(pipWin, true); root.sayThrough(true) }
             onMicToggleRequested: root.toggleMic()
             onSoundToggleRequested: root.toggleSound()
             onShowMainRequested: PipHelper.bringToFront(root.Window.window)
@@ -1622,12 +1511,12 @@ Item {
         id: ferryFiles
         title: "Файлы через Ferry"
         fileMode: FileDialog.OpenFiles
-        onAccepted: ferrySheet.draft = Ferry.prepare(selectedFiles)
+        onAccepted: root.draftFerry(selectedFiles)
     }
     FolderDialog {
         id: ferryFolder
         title: "Папка через Ferry"
-        onAccepted: ferrySheet.draft = Ferry.prepare([selectedFolder])
+        onAccepted: root.draftFerry([selectedFolder])
     }
     FerrySendSheet {
         id: ferrySheet
@@ -1729,43 +1618,7 @@ Item {
         function onChatImageFailed(text) { root.notify(text) }
     }
 
-    // Просмотр во весь экран: щелчок по картинке в ленте, выход — щелчок мимо
-    // или Esc. Своего окна не заводим, хватает оверлея поверх конференции.
-    property string lightbox: ""
-    Rectangle {
-        visible: root.lightbox !== ""
-        anchors.fill: parent
-        color: Qt.rgba(0, 0, 0, 0.88)
-        z: 300
-
-        TapHandler {
-            gesturePolicy: TapHandler.ReleaseWithinBounds
-            onTapped: root.lightbox = ""
-        }
-        // Оверлей открыт — забираем фокус, иначе Esc уйдёт в полноэкранный режим.
-        focus: root.lightbox !== ""
-        Keys.onEscapePressed: root.lightbox = ""
-
-        Image {
-            anchors.centerIn: parent
-            source: root.lightbox
-            // Здесь нужен исходный размер, а не размер пузыря: сюда и лезут,
-            // чтобы разглядеть. sourceSize не задаём — провайдер отдаст как есть.
-            fillMode: Image.PreserveAspectFit
-            width: Math.min(implicitWidth, parent.width - 80)
-            height: Math.min(implicitHeight, parent.height - 80)
-            smooth: true
-            asynchronous: true
-        }
-
-        IconButton {
-            anchors.top: parent.top
-            anchors.right: parent.right
-            anchors.margins: 18
-            size: "sm"
-            icon: "x"
-            onClicked: root.lightbox = ""
-        }
-    }
+    // Просмотр картинки из чата. Своего окна не заводим, хватает оверлея поверх
+    // конференции.
+    ImageLightbox { id: lightbox; anchors.fill: parent }
 }
-

@@ -24,6 +24,7 @@
 #include "ScreenSources.h"
 #include "GlobalHotkeys.h"
 #include "PipHelper.h"
+#include "ChatMarkup.h"
 
 #include "media/AudioEngine.h"
 #include "media/VideoEngine.h"
@@ -97,6 +98,11 @@ int main(int argc, char *argv[])
     // Нативная обвязка окон «картинка в картинке». Объявлена до движка QML:
     // окна живут в нём и должны уйти раньше хелпера.
     PipHelper pip;
+    // Прозрачность вынесенных окон хранят настройки, применяет хелпер.
+    pip.setOpacity(av.pipOpacity() / 100.0);
+    QObject::connect(&av, &MediaSettings::pipOpacityChanged, &pip,
+                     [&pip, &av] { pip.setOpacity(av.pipOpacity() / 100.0); });
+    ChatMarkup markup;                     // разметка чата и подсветка кода
     MediaStats stats(&conf);               // счётчики для раздела «Диагностика»
     AudioEngine audio(&conf, &av, &screens, &stats, &cipher);
     // audio даёт часы звука (синхронизация губ) и «замки» голосовой полосы
@@ -151,6 +157,7 @@ int main(int argc, char *argv[])
     engine.rootContext()->setContextProperty("Stats", &stats);
     engine.rootContext()->setContextProperty("Hotkeys", &hotkeys);
     engine.rootContext()->setContextProperty("PipHelper", &pip);
+    engine.rootContext()->setContextProperty("Markup", &markup);
     // Сквозное шифрование: фраза-ключ, ссылка с ключом — Crypto.
     engine.rootContext()->setContextProperty("Crypto", &crypto);
     // Звуки интерфейса — Sfx.play("toggle-on") и далее по каталогу.

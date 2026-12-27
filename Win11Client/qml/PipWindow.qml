@@ -48,6 +48,7 @@ Window {
     property bool soundOn: true
 
     signal returnRequested()             // вернуть видео в главное окно (и закрыться)
+    signal throughRequested()            // включить «клики насквозь»
     signal micToggleRequested()
     signal soundToggleRequested()
     signal showMainRequested()
@@ -152,6 +153,7 @@ Window {
             win.remember()
             win.touched()
         }
+        function onThroughChanged(w, on) { if (w === win) win.through = on }
     }
 
     // ---------------------------------------------------------- Пропорции
@@ -196,8 +198,10 @@ Window {
     // ничем не закрыт. Во весь экран — правило плееров: стоит мышь, нет и
     // интерфейса (и курсора).
     property bool _idle: false
-    readonly property bool chromeShown: win.ended || volume.open
-        || (hover.hovered && !(win.full && win._idle))
+    // Клики проходят насквозь: нажать на кнопки нельзя — и показывать их незачем.
+    property bool through: false
+    readonly property bool chromeShown: !win.through && (win.ended || volume.open
+        || (hover.hovered && !(win.full && win._idle)))
     function wake() {
         win._idle = false
         if (win.full) idleTimer.restart()
@@ -288,14 +292,14 @@ Window {
         }
 
         // ---- перетаскивание и жесты по кадру ----
-        // Двигает окно системный цикл перемещения (startSystemMove): курсор,
-        // плавность, переезд между мониторами и Esc — как у любого окна
-        // Windows. Кнопки и ползунок у этого жеста не отнимаются:
-        // TakeOverForbidden — то, что уже взяли органы управления, остаётся им.
+        // Двигает окно PipHelper, а не системный цикл: тот по окончании объявлял
+        // окно активным (подробности — в PipHelper.h). Кнопки и ползунок у этого
+        // жеста не отнимаются: TakeOverForbidden — то, что уже взяли органы
+        // управления, остаётся им.
         DragHandler {
             target: null
             grabPermissions: PointerHandler.TakeOverForbidden
-            onActiveChanged: if (active && !win.full) win.startSystemMove()
+            onActiveChanged: if (active && !win.full) PipHelper.startMove(win)
         }
         TapHandler {
             gesturePolicy: TapHandler.DragThreshold
@@ -394,6 +398,12 @@ Window {
             Behavior on opacity { NumberAnimation { duration: Theme.durMed } }
 
             PipButton {
+                visible: !win.full && win.width >= 270
+                icon: "click-through"
+                tip: "Клики насквозь"
+                onClicked: win.throughRequested()
+            }
+            PipButton {
                 // Узкое окно: кнопка «Открыть MeetUp» уступает место главным.
                 visible: win.width >= 300
                 icon: "app-window"
@@ -410,6 +420,15 @@ Window {
                 tip: "Вернуть в MeetUp"
                 onClicked: win.returnRequested()
             }
+        }
+
+        // Окно кликам не отвечает — значок в углу объясняет почему.
+        PipButton {
+            visible: win.through && !win.full
+            enabled: false
+            anchors { right: parent.right; top: parent.top; margins: 10 }
+            size: 24
+            icon: "click-through"
         }
 
         // ---- низ слева: свои микрофон и звук ----
@@ -515,38 +534,9 @@ Window {
         }
     }
 
-    // Края — растягивание. Тянет системный цикл (startSystemResize), он же
-    // держит пропорции через PipHelper. Полосы тонкие и лежат над всем, но
-    // кнопки стоят в 10 px от края и с ними не пересекаются.
-    component Edge: Item {
-        id: edge
-        property int edges: 0
-        property int cursor: Qt.ArrowCursor
-        visible: !win.full
-        z: 100
-        HoverHandler { cursorShape: edge.cursor }
-        DragHandler {
-            target: null
-            onActiveChanged: if (active) win.startSystemResize(edge.edges)
-        }
-    }
-    readonly property int _edgeW: 6
-    Edge { anchors { left: parent.left; top: parent.top; bottom: parent.bottom; topMargin: 12; bottomMargin: 12 }
-           width: win._edgeW; edges: Qt.LeftEdge; cursor: Qt.SizeHorCursor }
-    Edge { anchors { right: parent.right; top: parent.top; bottom: parent.bottom; topMargin: 12; bottomMargin: 12 }
-           width: win._edgeW; edges: Qt.RightEdge; cursor: Qt.SizeHorCursor }
-    Edge { anchors { top: parent.top; left: parent.left; right: parent.right; leftMargin: 12; rightMargin: 12 }
-           height: win._edgeW; edges: Qt.TopEdge; cursor: Qt.SizeVerCursor }
-    Edge { anchors { bottom: parent.bottom; left: parent.left; right: parent.right; leftMargin: 12; rightMargin: 12 }
-           height: win._edgeW; edges: Qt.BottomEdge; cursor: Qt.SizeVerCursor }
-    Edge { anchors { left: parent.left; top: parent.top } width: 12; height: 12
-           edges: Qt.LeftEdge | Qt.TopEdge; cursor: Qt.SizeFDiagCursor }
-    Edge { anchors { right: parent.right; bottom: parent.bottom } width: 12; height: 12
-           edges: Qt.RightEdge | Qt.BottomEdge; cursor: Qt.SizeFDiagCursor }
-    Edge { anchors { right: parent.right; top: parent.top } width: 12; height: 12
-           edges: Qt.RightEdge | Qt.TopEdge; cursor: Qt.SizeBDiagCursor }
-    Edge { anchors { left: parent.left; bottom: parent.bottom } width: 12; height: 12
-           edges: Qt.LeftEdge | Qt.BottomEdge; cursor: Qt.SizeBDiagCursor }
+    // Края — растягивание. Полосы лежат над всем, но кнопки стоят в 10 px от
+    // края и с ними не пересекаются.
+    PipEdges { target: win; visible: !win.full && !win.through; corner: 12 }
 
     // Прощание длится пару секунд — достаточно, чтобы понять, куда делось
     // окно, и не настолько, чтобы закрывать его руками.
