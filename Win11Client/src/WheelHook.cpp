@@ -15,7 +15,12 @@ std::atomic<WheelHook*> g_self{ nullptr };
 LRESULT CALLBACK mouseProc(int code, WPARAM wp, LPARAM lp) {
     if (code == HC_ACTION)
         if (WheelHook* self = g_self.load())
-            if (self->onMouse(quintptr(wp), qintptr(lp))) return 1;
+            if (self->onMouse(quintptr(wp), qintptr(lp))) {
+                // Событие наше, но не только наше: второй MeetUp тоже ждёт
+                // колеса для своих окон. Окну под курсором оно не достанется.
+                CallNextHookEx(nullptr, code, wp, lp);
+                return 1;
+            }
     return CallNextHookEx(nullptr, code, wp, lp);
 }
 } // namespace
@@ -79,6 +84,7 @@ bool WheelHook::onMouse(quintptr message, qintptr data) {
         return true;
     }
     case WM_MBUTTONDOWN:
+        m_eatUp = false;        // прошлое отпускание потерялось — новое не наше
         if (!held()) return false;
         m_eatUp = true;
         emit middleClick();
@@ -101,22 +107,37 @@ void WheelHook::run() {
     g_self = this;
     m_threadId = GetCurrentThreadId();
 
+    const auto unhook = [this] {
+        if (m_giveUp) KillTimer(nullptr, m_giveUp);
+        m_giveUp = 0;
+        m_leaving = false;
+        m_eatUp = false;
+        if (m_hook) UnhookWindowsHookEx(HHOOK(m_hook));
+        m_hook = nullptr;
+    };
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
         if (msg.message == kArm) {
-            m_leaving = false;
-            if (!m_hook) {
-                m_hook = SetWindowsHookExW(WH_MOUSE_LL, mouseProc, GetModuleHandleW(nullptr), 0);
-                if (!m_hook) qWarning("WheelHook: не поставить хук мыши (%lu)", GetLastError());
-            }
+            // Ставим заново, даже если хук уже есть: Windows снимает молча тот,
+            // чей поток однажды не ответил вовремя, и по указателю этого не
+            // видно — колесо перестало бы откликаться до перезапуска.
+            unhook();
+            m_hook = SetWindowsHookExW(WH_MOUSE_LL, mouseProc, GetModuleHandleW(nullptr), 0);
+            if (!m_hook) qWarning("WheelHook: не поставить хук мыши (%lu)", GetLastError());
         } else if (msg.message == kDisarm) {
-            if (m_eatUp) { m_leaving = true; continue; }
-            m_leaving = false;
-            if (m_hook) UnhookWindowsHookEx(HHOOK(m_hook));
-            m_hook = nullptr;
+            if (m_eatUp && !m_leaving) {
+                // Ждём отпускания средней кнопки, но не вечно: его могли
+                // забрать (экран блокировки, окно с правами администратора).
+                m_leaving = true;
+                m_giveUp = SetTimer(nullptr, 0, 2000, nullptr);
+                continue;
+            }
+            if (m_eatUp) continue;
+            unhook();
+        } else if (msg.message == WM_TIMER && m_giveUp && msg.wParam == m_giveUp) {
+            unhook();
         }
     }
-    if (m_hook) UnhookWindowsHookEx(HHOOK(m_hook));
-    m_hook = nullptr;
+    unhook();
     m_threadId = 0;
     g_self = nullptr;
 }

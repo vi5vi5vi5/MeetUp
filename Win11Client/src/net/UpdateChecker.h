@@ -81,6 +81,8 @@ public:
 signals:
     void changed();
     void progressChanged();
+    // Обновление легло, новая копия запущена — эта сейчас закроется сама.
+    void restarting();
 
 private:
     void setState(State s);

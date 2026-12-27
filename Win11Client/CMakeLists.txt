@@ -199,6 +199,7 @@ qt_add_executable(Win11Client
     src/ScreenSources.cpp
     src/GlobalHotkeys.cpp
     src/WheelHook.cpp
+    src/Relaunch.cpp
     src/PipHelper.cpp
     src/HotkeySpec.cpp
     src/ChatMarkup.cpp
@@ -320,6 +321,7 @@ qt_add_qml_module(Win11Client
         qml/PoppedPlate.qml
         qml/PipWindow.qml
         qml/PipEdges.qml
+        qml/CallStrip.qml
         qml/PipOsd.qml
         qml/LoginScreen.qml
         qml/RegisterScreen.qml

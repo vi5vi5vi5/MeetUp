@@ -136,6 +136,21 @@ bool HotkeySpec::modsMatch(quint32 downSides) const {
     return true;
 }
 
+bool HotkeySpec::exclusive() const {
+    if (!vk) return false;
+    int classes = 0;
+    for (const ModClass& c : kClasses)
+        if (mods & (c.any | c.left | c.right)) ++classes;
+    // Голую F12 система бережёт для отладчика и нам не отдаст.
+    if (vk >= VK_F1 && vk <= VK_F24) return vk != VK_F12 || classes > 0;
+    if (vk == VK_PAUSE || vk == VK_SCROLL) return true;
+    // Нумпад при выключенном NumLock шлёт другие коды, а у его Enter своего нет
+    // вовсе — система такую клавишу за нами не закрепит.
+    if ((vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) || vk == VK_DECIMAL || vk == VK_SEPARATOR)
+        return false;
+    return classes >= 2;
+}
+
 quint32 HotkeySpec::anySide(quint32 mods) {
     quint32 out = 0;
     for (const ModClass& c : kClasses)

@@ -47,6 +47,10 @@ Window {
     property bool micOn: false
     property bool soundOn: true
 
+    // Главное окно закрыто, звонок живёт в вынесенных: выйти можно и отсюда.
+    property bool detached: false
+    signal leaveRequested()
+
     signal returnRequested()             // вернуть видео в главное окно (и закрыться)
     signal throughRequested()            // включить «клики насквозь»
     signal micToggleRequested()
@@ -405,7 +409,7 @@ Window {
             }
             PipButton {
                 // Узкое окно: кнопка «Открыть MeetUp» уступает место главным.
-                visible: win.width >= 300
+                visible: win.width >= 300 || win.detached
                 icon: "app-window"
                 tip: "Открыть MeetUp"
                 onClicked: win.showMainRequested()
@@ -419,6 +423,13 @@ Window {
                 icon: "pip-return"
                 tip: "Вернуть в MeetUp"
                 onClicked: win.returnRequested()
+            }
+            PipButton {
+                visible: win.detached
+                alert: true
+                icon: "phone-off"
+                tip: "Выйти из звонка и закрыть MeetUp"
+                onClicked: win.leaveRequested()
             }
         }
 

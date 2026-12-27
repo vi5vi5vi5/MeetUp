@@ -20,6 +20,16 @@ Window {
     // Главное окно MeetUp: на его экране встаём в первый раз.
     property var hostWindow: null
 
+    // Главное окно закрыто, звонок живёт здесь (см. Main.qml, inPopouts): чат
+    // показывает полоску звонка — микрофон, моя демонстрация, выход.
+    property bool detached: false
+    property bool micOn: false
+    property bool sharing: false
+    property string callTime: ""
+    signal micToggleRequested()
+    signal shareStopRequested()
+    signal leaveRequested()
+
     signal returnRequested()             // вернуть чат в главное окно
     signal throughRequested()            // включить «клики насквозь»
     signal showMainRequested()
@@ -39,6 +49,15 @@ Window {
     minimumWidth: 260
     minimumHeight: 220
     visible: false                       // показываем, когда расставили
+
+    // Alt+F4, пока в чате печатают. Закрыть его «насовсем» нельзя — звонок
+    // остался бы без окон, — поэтому закрытие значит «вернуть в MeetUp». Кроме
+    // случая, когда закрывается всё приложение.
+    onClosing: function (close) {
+        if (win.hostWindow && win.hostWindow.quitting) return
+        close.accepted = false
+        win.returnRequested()
+    }
 
     // ---------------------------------------------------------------- Место
     Settings {
@@ -84,7 +103,7 @@ Window {
         bare: win.through
         cardRadius: 0                    // углы окна скругляет Windows
         wide: win.width >= 620
-        topInset: win.through ? 12 : 60
+        topInset: win.through ? 12 : strip.visible ? strip.y + strip.height + 10 : 60
         shown: AV.pipOpacity > 5
         onKeyboardWanted: PipHelper.takeFocus(win)
         onKeyboardReleased: PipHelper.returnFocus(win)
@@ -149,7 +168,8 @@ Window {
                     onClicked: win.throughRequested()
                 }
                 ChatTool {
-                    visible: win.width >= 300
+                    // Без главного окна эта кнопка — дорога назад: она важнее.
+                    visible: win.width >= 300 || win.detached
                     size: 32; radius: 11; iconSize: 16
                     icon: "app-window"
                     tip: "Открыть MeetUp"
@@ -163,6 +183,22 @@ Window {
                 }
             }
         }
+    }
+
+    CallStrip {
+        id: strip
+        visible: !win.through && (win.detached || failed)
+        anchors { left: parent.left; right: parent.right; leftMargin: 8; rightMargin: 8 }
+        y: 52
+        errorText: Conf.phase === "error" ? Conf.errorText : ""
+        connecting: Conf.reconnecting || Conf.phase !== "live"
+        callTime: win.callTime
+        micOn: win.micOn
+        sharing: win.sharing
+        canQuit: win.detached
+        onMicToggleRequested: win.micToggleRequested()
+        onShareStopRequested: win.shareStopRequested()
+        onLeaveRequested: win.leaveRequested()
     }
 
     // Окно кликам не отвечает — значок в углу объясняет почему.

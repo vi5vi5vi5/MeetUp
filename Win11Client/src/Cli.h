@@ -49,6 +49,9 @@ public:
     QString link() const { return m_link; }
     QString errorText() const { return m_error; }
     bool pending() const { return m_pending; }
+    // Код комнаты, откуда бы он ни пришёл: --room или ссылка целиком. Пусто —
+    // запустили без комнаты.
+    QString roomCode() const;
 
     // Собрать то, что понимает LinkController::open(): либо переданную ссылку
     // как есть, либо адрес комнаты, склеенный из аргументов. defaultServer —

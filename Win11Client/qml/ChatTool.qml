@@ -18,6 +18,7 @@ Item {
     property bool accent: false          // залита акцентом (кнопка «отправить»)
     property bool filled: false          // видимая подложка и без наведения
     property bool on: false              // тумблер включён
+    property bool danger: false          // красная: завершить звонок
     property int size: 38
     property int radius: 14
     property int iconSize: Math.round(size * 0.46)
@@ -34,6 +35,9 @@ Item {
         radius: root.radius
         color: root.accent && root.live
                  ? (ma.pressed ? Qt.darker(Theme.accent, 1.1) : Theme.accent)
+             : root.danger && root.live
+                 ? (ma.pressed ? Qt.darker(Theme.danger, 1.12)
+                    : ma.containsMouse ? Qt.lighter(Theme.danger, 1.08) : Theme.danger)
              : root.on ? Theme.accentSoft
              : root.live && ma.containsMouse ? Theme.surface3
              : root.filled ? Theme.surface3 : "transparent"
@@ -46,6 +50,7 @@ Item {
         name: root.icon
         size: root.iconSize
         color: root.accent && root.live ? Theme.accentFg
+             : root.danger && root.live ? Theme.dangerFg
              : root.on ? Theme.accentInk
              : root.soon ? Theme.textFaint
              : root.enabled ? Theme.text : Theme.textFaint

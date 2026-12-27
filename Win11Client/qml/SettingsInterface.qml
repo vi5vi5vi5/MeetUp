@@ -88,6 +88,7 @@ Column {
         width: parent.width
         label: "Видимость окон поверх всех · " + AV.pipOpacity + " %"
         hint: (AV.keyFade !== "" ? "То же самое — " + Hotkeys.label(AV.keyFade) + " + колесо мыши. " : "")
+            + "Свои клавиши — в «Управлении». "
             + "Окно, которого почти не видно (5 % и меньше), само пропускает клики насквозь."
         PercentSlider {
             id: vis
@@ -113,6 +114,16 @@ Column {
             : "Enter переносит строку, отправляет — Ctrl+Enter."
         checked: AV.enterSends
         onToggled: function (v) { AV.enterSends = v }
+    }
+    SettingSwitch {
+        dev: true
+        width: parent.width
+        label: "Сворачивать длинный код в чате"
+        description: AV.foldCode
+            ? "Из блока длиннее шестнадцати строк видны первые двенадцать, остальное — по кнопке."
+            : "Код в чате показан целиком: удобно переписывать его, глядя в прозрачный чат."
+        checked: AV.foldCode
+        onToggled: function (v) { AV.foldCode = v }
     }
 
     Rectangle { width: parent.width; height: 1; color: Theme.border }

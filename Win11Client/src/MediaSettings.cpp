@@ -106,8 +106,12 @@ MediaSettings::MediaSettings(QObject* parent) : QObject(parent) {
     // бинд лежит пустой строкой и таким и остаётся.
     m_keyFade = HotkeySpec::normalize(s.value("keyFade", "Ctrl+Alt").toString());
     m_keyThrough = HotkeySpec::normalize(s.value("keyThrough").toString());
+    m_keyDim = HotkeySpec::normalize(s.value("keyDim").toString());
+    m_keyShow = HotkeySpec::normalize(s.value("keyShow").toString());
+    m_keyTheme = HotkeySpec::normalize(s.value("keyTheme").toString());
     m_pipOpacity = qBound(0, s.value("pipOpacity", 100).toInt(), 100);
     m_enterSends = s.value("enterSends", true).toBool();
+    m_foldCode = s.value("foldCode", true).toBool();
     m_pushToTalk = s.value("pushToTalk", false).toBool();
     // Режим разработчика не наследуется от «когда-то включал»: он сохраняется,
     // как и всё остальное, но по умолчанию выключен — иначе первый же запуск у
@@ -399,6 +403,30 @@ void MediaSettings::setKeyThrough(const QString& s) {
     emit keyThroughChanged();
 }
 
+void MediaSettings::setKeyDim(const QString& s) {
+    const QString v = HotkeySpec::normalize(s);
+    if (m_keyDim == v) return;
+    m_keyDim = v;
+    save("keyDim", v);
+    emit keyDimChanged();
+}
+
+void MediaSettings::setKeyShow(const QString& s) {
+    const QString v = HotkeySpec::normalize(s);
+    if (m_keyShow == v) return;
+    m_keyShow = v;
+    save("keyShow", v);
+    emit keyShowChanged();
+}
+
+void MediaSettings::setKeyTheme(const QString& s) {
+    const QString v = HotkeySpec::normalize(s);
+    if (m_keyTheme == v) return;
+    m_keyTheme = v;
+    save("keyTheme", v);
+    emit keyThemeChanged();
+}
+
 void MediaSettings::setPipOpacity(int percent) {
     percent = qBound(0, percent, 100);
     if (m_pipOpacity == percent) return;
@@ -412,6 +440,13 @@ void MediaSettings::setEnterSends(bool on) {
     m_enterSends = on;
     save("enterSends", on);
     emit enterSendsChanged();
+}
+
+void MediaSettings::setFoldCode(bool on) {
+    if (m_foldCode == on) return;
+    m_foldCode = on;
+    save("foldCode", on);
+    emit foldCodeChanged();
 }
 
 void MediaSettings::setPushToTalk(bool on) {

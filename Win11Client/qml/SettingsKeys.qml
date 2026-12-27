@@ -73,23 +73,41 @@ Column {
     Field {
         width: parent.width
         label: "Окна поверх всех"
-        hint: AV.keyFade === ""
-            ? "Клавиша видимости не задана — прозрачность меняется только ползунком в «Интерфейсе»."
-            : "Держите " + Hotkeys.label(AV.keyFade) + " и крутите колесо — все вынесенные окна станут прозрачнее, "
-              + "вплоть до невидимых. С той же клавишей средняя кнопка мыши включает и выключает «клики насквозь». "
-              + "Колесо и средняя кнопка в это время до других программ не доходят."
+        hint: (AV.keyFade === "" ? ""
+               : Hotkeys.label(AV.keyFade) + " + колесо мыши меняет видимость, со средней кнопкой — «клики насквозь». ")
+            + "Остальное работает от одного нажатия, шаг видимости — 5 %. Пока открыто хоть одно вынесенное окно, "
+            + "F-клавиши и сочетания с двумя модификаторами отсюда не доходят до других программ."
         Column {
             width: parent.width
             spacing: 8
             KeyBind {
-                label: "Видимость (с колесом мыши)"
-                value: AV.keyFade
-                onPicked: function (seq) { AV.keyFade = seq }
+                label: "Прозрачнее"
+                value: AV.keyDim
+                checkTaken: true
+                onPicked: function (seq) { AV.keyDim = seq }
+            }
+            KeyBind {
+                label: "Виднее"
+                value: AV.keyShow
+                checkTaken: true
+                onPicked: function (seq) { AV.keyShow = seq }
             }
             KeyBind {
                 label: "Клики насквозь"
                 value: AV.keyThrough
+                checkTaken: true
                 onPicked: function (seq) { AV.keyThrough = seq }
+            }
+            KeyBind {
+                label: "Светлая / тёмная тема"
+                value: AV.keyTheme
+                checkTaken: true
+                onPicked: function (seq) { AV.keyTheme = seq }
+            }
+            KeyBind {
+                label: "Видимость: держать и крутить колесо"
+                value: AV.keyFade
+                onPicked: function (seq) { AV.keyFade = seq }
             }
         }
     }

@@ -21,10 +21,11 @@ Window {
     transientParent: null
     color: "transparent"
     width: 340
-    height: 92
+    height: Math.max(92, card.height + 8)
     visible: false
 
-    function flash(icon, caption, hint, level) {
+    // ms — сколько держать; без него — по длине надписи.
+    function flash(icon, caption, hint, level, ms) {
         osd.icon = icon; osd.caption = caption; osd.hint = hint; osd.level = level
         const wa = PipHelper.workAreaAtCursor()
         osd.x = wa.x + (wa.width - osd.width) / 2
@@ -32,7 +33,7 @@ Window {
         osd.visible = true
         card.opacity = 1
         // Подсказку надо успеть прочесть; одно число — нет.
-        hideTimer.interval = hint !== "" ? 2600 : 1100
+        hideTimer.interval = ms ? ms : hint !== "" ? 2600 : 1100
         hideTimer.restart()
     }
     Timer { id: hideTimer; onTriggered: card.opacity = 0 }

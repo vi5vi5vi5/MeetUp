@@ -26,6 +26,7 @@ class SignalingClient : public QObject {
     Q_OBJECT
         Q_PROPERTY(QString      phase        READ phase        NOTIFY phaseChanged)
         Q_PROPERTY(QString      errorText    READ errorText    NOTIFY errorTextChanged)
+        Q_PROPERTY(bool         replaced     READ replaced     NOTIFY phaseChanged)
         Q_PROPERTY(QString      roomTitle    READ roomTitle    NOTIFY roomTitleChanged)
         Q_PROPERTY(bool         reconnecting READ reconnecting NOTIFY reconnectingChanged)
         Q_PROPERTY(QVariantList participants READ participants NOTIFY participantsChanged)
@@ -74,6 +75,9 @@ public:
     // иначе половина переписки навсегда останется замочками.
     void reReadMessages();
     QString errorText() const { return m_errorText; }
+    // Конференция оборвалась потому, что тот же аккаунт вошёл в неё в другом
+    // окне: разговор продолжается там, и здесь держаться больше не за что.
+    bool replaced() const { return m_replaced; }
     QString roomTitle() const { return m_roomTitle; }
     // Имя, под которым мы в комнате. Ferry показывает его отправителю тома.
     QString myName() const { return m_name; }
@@ -273,6 +277,7 @@ private:
 
     QString m_phase = "connecting";
     QString m_errorText, m_roomTitle;
+    bool m_replaced = false;
     bool    m_reconnecting = false;
     QVariantList m_participants;             // список {id,name,mic,cam,isSelf,speaking,avatarUrl,bot}
 

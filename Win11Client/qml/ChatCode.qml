@@ -28,7 +28,7 @@ Item {
     // Складываем с запасом: спрятать две последние строки ради кнопки
     // «показать ещё 2» — издевательство.
     readonly property int foldTo: 12
-    readonly property bool foldable: lines > foldTo + 4
+    readonly property bool foldable: AV.foldCode && lines > foldTo + 4
     readonly property bool folded: foldable && !open
     readonly property real _lineH: metrics.lineSpacing
     readonly property bool _wide: flick.contentWidth > flick.width + 1    // листается вбок

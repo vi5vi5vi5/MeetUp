@@ -462,6 +462,7 @@ bool UpdateChecker::installAndRestart(const QStringList& args) {
     if (!QProcess::startDetached(QCoreApplication::applicationFilePath(), args, appDir))
         return abort("Обновление установлено, но перезапустить программу не "
                      "удалось. Закройте её и откройте заново.");
+    emit restarting();
     QTimer::singleShot(0, qApp, &QCoreApplication::quit);
     return true;
 }

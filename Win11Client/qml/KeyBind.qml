@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls.Basic
 import MeetUp
 
 // Захват горячей клавиши. Клик по полю переводит его в «слушаю»: следующее
@@ -13,6 +14,10 @@ Item {
     id: kb
     property string label: ""
     property string value: ""
+    // Предупреждать, если клавишу держит другая программа: до нас она не дойдёт.
+    property bool checkTaken: false
+    readonly property bool taken: checkTaken && visible && value !== "" && !listening
+                                  && Hotkeys.taken(value)
     signal picked(string seq)
 
     width: parent ? parent.width : 0
@@ -54,8 +59,8 @@ Item {
             horizontalAlignment: Text.AlignHCenter
             elide: Text.ElideRight
             text: kb.listening ? "Нажмите сочетание…"
-                : (kb.value !== "" ? Hotkeys.label(kb.value) : "Не задано")
-            color: kb.listening ? Theme.accentInk
+                : (kb.value !== "" ? Hotkeys.label(kb.value) + (kb.taken ? " — занята" : "") : "Не задано")
+            color: kb.listening ? Theme.accentInk : kb.taken ? Theme.danger
                 : (kb.value !== "" ? Theme.text : Theme.textFaint)
             font.family: Theme.uiFont
             font.pixelSize: Theme.textSm
@@ -90,6 +95,9 @@ Item {
             // фокус и снимет захват — сделай мы это после, оно сняло бы наш.
             onTapped: { box.forceActiveFocus(); kb.listening = true; Hotkeys.startCapture() }
         }
-        HoverHandler { cursorShape: Qt.PointingHandCursor }
+        HoverHandler { id: boxHover; cursorShape: Qt.PointingHandCursor }
+        ToolTip.visible: kb.taken && boxHover.hovered
+        ToolTip.delay: 400
+        ToolTip.text: "Эту клавишу забрала другая программа — MeetUp её не услышит. Выберите другую."
     }
 }

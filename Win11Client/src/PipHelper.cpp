@@ -2,7 +2,9 @@
 
 #include <QCursor>
 #include <QGuiApplication>
+#include <QPlatformSurfaceEvent>
 #include <QScreen>
+#include <QTimer>
 #include <QWindow>
 #include <cmath>
 
@@ -58,7 +60,7 @@ struct PipSubclass {
             // Окно умирает — снять подкласс обязательно: иначе система держит
             // указатель на процедуру, которая может пережить хелпер.
             RemoveWindowSubclass(hwnd, &PipSubclass::proc, id);
-            if (self) self->m_windows.remove(reinterpret_cast<quintptr>(hwnd));
+            if (self) self->nativeGone(reinterpret_cast<quintptr>(hwnd));
         }
         return DefSubclassProc(hwnd, msg, wParam, lParam);
     }
@@ -131,7 +133,13 @@ static void keepAspect(HWND hwnd, qreal a, int edge, RECT& r) {
 }
 #endif
 
-PipHelper::PipHelper(QObject* parent) : QObject(parent) {}
+PipHelper::PipHelper(QObject* parent) : QObject(parent) {
+    // Qt сам переносит окна с пропавшего экрана, но место оставляет прежнее, а
+    // его больше нет. Ждём, пока система и Qt договорят про новые экраны.
+    if (qGuiApp)
+        connect(qGuiApp, &QGuiApplication::screenRemoved, this,
+                [this] { QTimer::singleShot(600, this, &PipHelper::rescueOffscreen); });
+}
 
 PipHelper::~PipHelper() {
 #ifdef Q_OS_WIN
@@ -144,10 +152,29 @@ PipHelper::~PipHelper() {
 
 void PipHelper::attach(QWindow* w, const QColor& borderColor) {
     if (!w) return;
-#ifdef Q_OS_WIN
     // winId() создаёт нативное окно, если его ещё нет: атрибуты DWM нужно
     // выставить до первого показа, иначе окно мелькнёт прямоугольным.
-    const HWND hwnd = reinterpret_cast<HWND>(w->winId());
+    if (!w->winId()) return;
+
+    Entry e;
+    bool known = false;
+    for (auto it = m_windows.begin(); it != m_windows.end() && !known; ++it)
+        if (it->window == w) { e = *it; known = true; }
+    e.window = w;
+    if (borderColor.isValid()) e.border = borderColor;
+    if (!known) {
+        w->installEventFilter(this);
+        // Пересозданное окно Qt показывает заново — пусть не становится при
+        // этом активным: человек в это время работает в другой программе.
+        w->setProperty("_q_showWithoutActivating", true);
+    }
+    bind(e);
+    if (!known) emit countChanged();
+}
+
+void PipHelper::bind(const Entry& entry) {
+#ifdef Q_OS_WIN
+    const HWND hwnd = reinterpret_cast<HWND>(entry.window->winId());
     if (!hwnd) return;
 
     // Скругление Windows 11. Окно без рамки система по умолчанию не скругляет:
@@ -157,22 +184,58 @@ void PipHelper::attach(QWindow* w, const QColor& borderColor) {
     DwmSetWindowAttribute(hwnd, kDwmCornerPreference, &corner, sizeof(corner));
     // Рамку — в тон тёмного фона окна: системная светлая обводка вокруг
     // видео читается как выделение, а не как край.
-    const COLORREF border = borderColor.isValid()
-        ? RGB(borderColor.red(), borderColor.green(), borderColor.blue())
+    const COLORREF border = entry.border.isValid()
+        ? RGB(entry.border.red(), entry.border.green(), entry.border.blue())
         : RGB(0x33, 0x33, 0x3a);
     DwmSetWindowAttribute(hwnd, kDwmBorderColor, &border, sizeof(border));
 
     const quintptr key = reinterpret_cast<quintptr>(hwnd);
-    const bool fresh = !m_windows.contains(key);
     Entry& e = m_windows[key];
-    e.window = w;
+    e = entry;
     // Повторный вызов с тем же номером лишь обновляет данные подкласса.
     SetWindowSubclass(hwnd, &PipSubclass::proc, kSubclassId, reinterpret_cast<DWORD_PTR>(this));
     // До первого показа: окно, открытое при половинной прозрачности, не должно
     // мигнуть непрозрачным.
     applyStyle(key, e);
-    if (fresh) emit countChanged();
+#else
+    m_windows[quintptr(entry.window->winId())] = entry;
 #endif
+}
+
+// Нативного окна больше нет. Само окно живо — ждём, когда Qt создаст ему новое.
+void PipHelper::nativeGone(quintptr hwnd) {
+    const auto it = m_windows.find(hwnd);
+    if (it == m_windows.end()) return;
+    if (m_moving == hwnd) endMove();
+    const Entry e = *it;
+    m_windows.erase(it);
+    if (e.window) m_homeless.append(e);
+    else emit countChanged();
+}
+
+bool PipHelper::eventFilter(QObject* watched, QEvent* event) {
+    if (event->type() == QEvent::PlatformSurface
+        && static_cast<QPlatformSurfaceEvent*>(event)->surfaceEventType()
+               == QPlatformSurfaceEvent::SurfaceCreated) {
+        for (qsizetype i = 0; i < m_homeless.size(); ++i) {
+            if (m_homeless[i].window != watched) continue;
+            bind(m_homeless.takeAt(i));
+            break;
+        }
+    }
+    return QObject::eventFilter(watched, event);
+}
+
+void PipHelper::rescueOffscreen() {
+    QScreen* home = QGuiApplication::primaryScreen();
+    if (!home) return;
+    const QRect wa = home->availableGeometry();
+    for (const Entry& e : std::as_const(m_windows)) {
+        QWindow* w = e.window;
+        if (!w || QGuiApplication::screenAt(w->geometry().center())) continue;
+        const QSize s = w->size().boundedTo(wa.size() - QSize(32, 32));
+        w->setGeometry(QRect(QPoint(wa.right() - s.width() - 15, wa.bottom() - s.height() - 15), s));
+    }
 }
 
 void PipHelper::detach(QWindow* w) {
@@ -189,6 +252,8 @@ void PipHelper::detach(QWindow* w) {
             ++it;
         }
     }
+    m_homeless.removeIf([w](const Entry& e) { return e.window == w || e.window.isNull(); });
+    w->removeEventFilter(this);
     if (count() != before) emit countChanged();
     if (anyThrough() != wasThrough) emit anyThroughChanged();
 }
@@ -437,6 +502,9 @@ QRect PipHelper::workAreaAtCursor() const {
 
 void PipHelper::bringToFront(QWindow* w) {
     if (!w) return;
+    // Спрятанное главное окно (звонок живёт в вынесенных). Не show(): тот
+    // показал бы его обычным, а прятали, может быть, развёрнутое.
+    if (!w->isVisible()) w->setVisible(true);
 #ifdef Q_OS_WIN
     const HWND hwnd = reinterpret_cast<HWND>(w->winId());
     // SW_RESTORE возвращает окно в то состояние, из которого его свернули:
@@ -449,6 +517,15 @@ void PipHelper::bringToFront(QWindow* w) {
 #endif
     w->raise();
     w->requestActivate();
+}
+
+void PipHelper::showQuietly(QWindow* w) {
+    if (!w) return;
+    if (!w->isVisible()) {
+        w->setWindowStates(w->windowStates() | Qt::WindowMinimized);
+        w->setVisible(true);
+    }
+    w->alert(0);
 }
 
 bool PipHelper::handleMessage(quintptr hwndKey, unsigned message, quintptr wParam,

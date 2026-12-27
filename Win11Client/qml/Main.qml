@@ -34,14 +34,67 @@ ApplicationWindow {
 
     // Закрыть приложение с раздачей Ferry, которую ещё никто не скачал
     // целиком, — значит оборвать её у тех, кто качает. Спрашиваем один раз.
-    property bool _quitAnyway: false
-    onClosing: function (close) {
-        const warning = window._quitAnyway ? "" : Ferry.quitWarning()
-        if (warning === "")
-            return
-        close.accepted = false
+    //
+    // А если открыты вынесенные окна, крестик закрывает только это: звонок
+    // живёт дальше в них. Раньше так выходило само собой и наполовину — окно
+    // исчезало насовсем, вернуть его было нечем, а процесс с включённым
+    // микрофоном снимали диспетчером задач. Теперь окно не уничтожается, а
+    // прячется, и дорог назад три: кнопка в вынесенном окне, повторный запуск
+    // MeetUp (Relaunch) и само — когда вынесенных окон не осталось.
+    property bool inPopouts: false       // спрятаны, звонок в вынесенных окнах
+    property bool quitting: false        // закрываемся всерьёз: никто не спорит
+
+    function quitNow() {
+        window.quitting = true
+        // Не полагаемся на «закрылось последнее окно»: вынесенные — тоже окна, и
+        // при них приложение само не вышло бы.
+        Qt.quit()
+    }
+    // Можно ли уйти: true — можно, false — уже спросили человека.
+    function mayQuit() {
+        const warning = Ferry.quitWarning()
+        if (warning === "") return true
+        PipHelper.bringToFront(window)   // вопрос задаём здесь — окно нужно видимым
         quitAsk.text = warning
         quitAsk.open = true
+        return false
+    }
+    onClosing: function (close) {
+        if (window.quitting) return
+        if (!window.inPopouts && PipHelper.count > 0 && Conf.phase !== "error") {
+            close.accepted = false
+            window.inPopouts = true
+            Relaunch.wait(stack.currentItem ? stack.currentItem.roomCode : "")
+            window.hide()
+            stack.currentItem.enterDetached()
+            return
+        }
+        if (window.mayQuit()) window.quitNow()
+        else close.accepted = false
+    }
+    // Показались — кто бы ни показал — значит, больше не прячемся.
+    onVisibleChanged: {
+        if (!visible || !inPopouts) return
+        inPopouts = false
+        Relaunch.stop()
+    }
+    Connections {
+        target: Relaunch
+        function onCalled() { PipHelper.bringToFront(window) }
+    }
+    Connections {
+        target: PipHelper
+        // Последнее вынесенное окно закрылось само (показ кончился, человек
+        // вышел). Без окон звонок не оставляем, но и поверх чужой программы не
+        // лезем: встаём свёрнутыми в панель задач.
+        function onCountChanged() {
+            if (window.inPopouts && !window.quitting && PipHelper.count === 0)
+                PipHelper.showQuietly(window)
+        }
+    }
+    Connections {
+        target: Updates
+        function onRestarting() { window.quitting = true }
     }
     AppModal {
         id: quitAsk
@@ -66,7 +119,7 @@ ApplicationWindow {
             AppButton {
                 text: "Закрыть и прервать"
                 variant: "ghost"
-                onClicked: { window._quitAnyway = true; quitAsk.open = false; window.close() }
+                onClicked: { quitAsk.open = false; window.quitNow() }
             }
         }
     }
@@ -228,7 +281,14 @@ ApplicationWindow {
         id: confPage
         ConferenceScreen {
             // roomLeft вернёт прежний сервер, если ссылка уводила на чужой.
-            onLeaveRequested: { stack.pop(); Link.roomLeft() }
+            detached: window.inPopouts
+            onLeaveRequested: {
+                // Клавиша «завершить звонок», когда главного окна нет: выходить
+                // некуда — закрываемся целиком.
+                if (window.inPopouts) { if (window.mayQuit()) window.quitNow(); return }
+                stack.pop(); Link.roomLeft()
+            }
+            onQuitRequested: if (window.mayQuit()) window.quitNow()
             onFullScreenRequested: window.toggleFullScreen()
         }
     }

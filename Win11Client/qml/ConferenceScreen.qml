@@ -188,6 +188,38 @@ Item {
         root.chatPopped = false
         root.activeTab = 0
     }
+
+    // ---- Звонок без главного окна ----
+    // Его закрыли, пока есть вынесенные окна: звонок живёт в них (решает и
+    // прячет Main.qml — окно его). Здесь — то, что для этого нужно от экрана.
+    property bool detached: false
+    signal quitRequested()               // выйти из звонка и закрыть MeetUp
+    function enterDetached() {
+        // Окна теперь — единственная дорога назад. Уходить невидимыми или
+        // пропускающими клики им нельзя: до кнопок было бы не дотянуться.
+        root.ensureVisible()
+        if (PipHelper.anyThrough) PipHelper.toggleThroughAll()
+        osd.flash("chat", "Звонок продолжается",
+                  "Окно MeetUp закрыто, но вы в звонке" + (root.micOn ? " и вас слышно" : "")
+                  + ". Вернуть его или выйти — кнопками " + (root.chatPopped ? "в чате" : "на вынесенном окне")
+                  + ". Запустите MeetUp ещё раз — тоже вернётся.", -1, 7000)
+    }
+    // Вернули чат или видео «в MeetUp» — а его не видно: показать.
+    function revealMain() {
+        const w = root.Window.window
+        if (w && (!w.visible || w.visibility === Window.Minimized)) PipHelper.bringToFront(w)
+    }
+    // Тот же аккаунт вошёл сюда из другого окна MeetUp: разговор уже там. Не
+    // оставлять же рядом второй, мёртвый чат — его не отличить от живого.
+    Connections {
+        target: Conf
+        function onPhaseChanged() {
+            if (Conf.phase !== "error" || !Conf.replaced) return
+            if (root.detached) { root.quitRequested(); return }
+            root.chatPopIn()
+            while (pipModel.count > 0) root.pipClose(pipModel.get(0).pkind, pipModel.get(0).ppid)
+        }
+    }
     // Окно, вынесенное рукой, обязано появиться на глазах: с прошлого раза
     // могла остаться почти нулевая видимость, и кнопка «не сработала» бы.
     function ensureVisible() { if (AV.pipOpacity < 15) AV.pipOpacity = 100 }
@@ -272,7 +304,7 @@ Item {
     }
 
     readonly property bool _minimized: Window.window
-        ? Window.window.visibility === Window.Minimized : false
+        ? Window.window.visibility === Window.Minimized || root.detached : false
     on_MinimizedChanged: {
         if (_minimized) root.autoPipScreen()
         else root.pipCloseAuto()
@@ -517,26 +549,37 @@ Item {
         // событий (см. GlobalHotkeys::pttHeld), поэтому залипнуть открытым
         // микрофон не может даже на потерянном отпускании.
         function onPttChanged(down) { root.setMic(down) }
-        // Зажата клавиша прозрачности, крутят колесо.
+        // Зажата клавиша прозрачности и крутят колесо — или нажали клавишу шага.
         function onFadeWheel(percent) {
             AV.pipOpacity = Math.max(0, Math.min(100, AV.pipOpacity + percent))
             const v = AV.pipOpacity
             osd.flash("opacity", v === 0 ? "Окна невидимы" : "Видимость окон " + v + " %",
-                      v === 0 ? "Вернуть — " + Hotkeys.label(AV.keyFade) + " + колесо вверх"
+                      v === 0 ? "Вернуть — " + (AV.keyShow !== "" ? Hotkeys.label(AV.keyShow)
+                                                : Hotkeys.label(AV.keyFade) + " + колесо вверх")
                       : v <= 5 ? "Клики проходят насквозь" : "", v)
         }
         function onThroughHotkey() { root.sayThrough(PipHelper.toggleThroughAll()) }
+        // Сменить тему — ради вынесенных окон: поверх светлой программы
+        // прозрачный чат читается в одной, поверх тёмной — в другой.
+        function onThemeHotkey() {
+            Theme.toggle()
+            if (PipHelper.count > 0)
+                osd.flash(Theme.dark ? "moon" : "sun", Theme.dark ? "Тёмная тема" : "Светлая тема", "", -1)
+        }
     }
 
     // ---- Прозрачность и «клики насквозь» вынесенных окон ----
-    // Клавиши для них слушаются, только пока есть хоть одно такое окно.
-    Connections {
-        target: PipHelper
-        function onCountChanged() { Hotkeys.setPopouts(PipHelper.count > 0) }
+    // Клавиши для них слушаются, только пока есть хоть одно такое окно (main.cpp).
+    readonly property string fadeHint: {
+        const fade = AV.keyFade !== "" ? Hotkeys.label(AV.keyFade) : ""
+        const step = [AV.keyDim, AV.keyShow].filter(function (k) { return k !== "" })
+                                            .map(function (k) { return Hotkeys.label(k) }).join(" / ")
+        const vis = step !== "" ? step : fade !== "" ? fade + " + колесо" : ""
+        const thr = AV.keyThrough !== "" ? Hotkeys.label(AV.keyThrough)
+                  : fade !== "" ? fade + " + средняя кнопка" : ""
+        return [vis !== "" ? vis + " — видимость окон" : "", thr !== "" ? thr + " — клики насквозь" : ""]
+               .filter(function (s) { return s !== "" }).join(", ")
     }
-    readonly property string fadeHint: AV.keyFade === "" ? ""
-        : Hotkeys.label(AV.keyFade) + " + колесо — видимость окон, "
-          + Hotkeys.label(AV.keyFade) + " + средняя кнопка — клики насквозь"
     // Включить «насквозь» можно кнопкой на окне, а выключить на нём же — уже
     // нет: кнопка клика не получит. Поэтому сразу говорим, чем вернуть.
     function sayThrough(on) {
@@ -559,7 +602,14 @@ Item {
             session: chatSession
             roomTitle: Conf.roomTitle
             hostWindow: root.Window.window
-            onReturnRequested: root.chatPopIn()
+            detached: root.detached
+            micOn: root.micOn
+            sharing: root.sharing
+            callTime: root.fmtDuration(root.nowMs - root.joinedAtMs)
+            onMicToggleRequested: root.toggleMic()
+            onShareStopRequested: Conf.setScreenShare(false)
+            onLeaveRequested: root.quitRequested()
+            onReturnRequested: { root.revealMain(); root.chatPopIn() }
             onThroughRequested: { PipHelper.setThrough(chatWin, true); root.sayThrough(true) }
             onShowMainRequested: PipHelper.bringToFront(root.Window.window)
             onImageRequested: root.pickFor(imagePicker, chatWin)
@@ -1432,7 +1482,11 @@ Item {
             micOn: root.micOn
             soundOn: !Audio.outputMuted
 
-            onReturnRequested: root.pipClose(pkind, ppid)
+            detached: root.detached
+            onLeaveRequested: root.quitRequested()
+            // Окно, закрывшееся само (показ кончился), MeetUp не поднимает:
+            // человек ничего не нажимал.
+            onReturnRequested: { if (!ended) root.revealMain(); root.pipClose(pkind, ppid) }
             onTouched: root.pipAdopt(pkey)
             onThroughRequested: { PipHelper.setThrough(pipWin, true); root.sayThrough(true) }
             onMicToggleRequested: root.toggleMic()

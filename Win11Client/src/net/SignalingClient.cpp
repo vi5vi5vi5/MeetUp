@@ -108,6 +108,7 @@ void SignalingClient::open(const QString& roomCode, const QString& name) {
     m_attempts = 0;
     m_manualClose = false;
     m_fatal = false;
+    m_replaced = false;
     m_joinedOnce = false;
     m_participants.clear();
     emit participantsChanged();
@@ -612,6 +613,7 @@ void SignalingClient::handleError(const QString& reason) {
         // Тот же аккаунт вошёл в эту комнату в другом окне — здесь останавливаемся.
         // НЕ реконнектимся, иначе два окна выбивали бы друг друга по кругу.
         m_manualClose = true;
+        m_replaced = true;
         fatal("Вы подключились к этой комнате в другом окне или на другом устройстве.");
     }
     else if (reason == "room_closed") {

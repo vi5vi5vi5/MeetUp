@@ -53,6 +53,12 @@ class QWindow;
 // Человеку это не видно, а вот программа учёта рабочего времени, которая
 // слушает эти события, записала бы ему лишнее переключение на каждый сдвиг.
 // Системный цикл остался запасным — для пальца и пера.
+//
+// НОМЕР ОКНА (HWND) меняется под нами: когда монитор отключается или засыпает,
+// Qt переносит окна на другой экран и пересоздаёт их. Стили, подкласс и
+// прозрачность остаются у старого, уже мёртвого, — и окно переставало слушаться
+// колеса и «кликов насквозь», да ещё начинало забирать фокус щелчком. Поэтому
+// хозяин записи — QWindow, а новый номер подхватывает eventFilter.
 class PipHelper : public QObject {
     Q_OBJECT
     // Непрозрачность всех вынесенных окон, 0..1. Хранит её MediaSettings
@@ -80,7 +86,7 @@ public:
 
     qreal opacity() const { return m_opacity; }
     void setOpacity(qreal v);
-    int count() const { return int(m_windows.size()); }
+    int count() const { return int(m_windows.size() + m_homeless.size()); }
     bool anyThrough() const;
 
     // «Клики насквозь» у одного окна…
@@ -108,6 +114,12 @@ public:
     // его сворачивали (развёрнутое остаётся развёрнутым: showNormal() тут
     // ошибся бы), и сделать активным.
     Q_INVOKABLE void bringToFront(QWindow* w);
+    // Вернуть спрятанное окно в панель задач, ничего не заслоняя и не трогая
+    // фокус, и помигать значком.
+    Q_INVOKABLE void showQuietly(QWindow* w);
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
 
 signals:
     // Человек отпустил окно после перетаскивания или растягивания.
@@ -126,10 +138,15 @@ private:
 
     struct Entry {
         QPointer<QWindow> window;
+        QColor border;            // цвет рамки: пересозданному окну — тот же
         qreal aspect = 0;
         bool through = false;     // так велел человек
         bool layered = false;     // стиль прозрачности уже ставили
     };
+    // Оформить нативное окно и начать слушать его сообщения.
+    void bind(const Entry& entry);
+    void nativeGone(quintptr hwnd);
+    void rescueOffscreen();       // экран пропал — вернуть окна на видимое место
     // Привести стили окна в соответствие с прозрачностью и «кликами насквозь».
     void applyStyle(quintptr hwnd, Entry& e);
     quintptr wantedExStyle(const Entry& e, quintptr current) const;
@@ -146,4 +163,6 @@ private:
     void endMove();
     // Ключ — HWND: в оконную процедуру приходит голое сообщение Windows.
     QHash<quintptr, Entry> m_windows;
+    // Окна между двумя номерами: старый уже уничтожен, нового ещё нет.
+    QList<Entry> m_homeless;
 };

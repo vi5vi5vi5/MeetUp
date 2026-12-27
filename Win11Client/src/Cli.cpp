@@ -1,6 +1,7 @@
 #include "Cli.h"
 #include <QCommandLineParser>
 #include <QUrl>
+#include <QUrlQuery>
 
 Cli::Cli(QObject* parent) : QObject(parent) {}
 
@@ -55,6 +56,13 @@ void Cli::parse(const QStringList& args) {
         return;
     }
     m_pending = true;
+}
+
+QString Cli::roomCode() const {
+    if (m_link.isEmpty()) return m_room;
+    // Ссылка вида …/conference.html?room=КОД#k=…; без адреса — сам код.
+    const QString code = QUrlQuery(QUrl(m_link)).queryItemValue("room", QUrl::FullyDecoded);
+    return code.isEmpty() ? m_link : code;
 }
 
 QString Cli::inviteLink(const QString& defaultServer) const {

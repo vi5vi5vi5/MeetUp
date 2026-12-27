@@ -47,11 +47,26 @@ class WheelHook;
 // пока есть хоть одно вынесенное окно (setPopouts): без них отбирать у человека
 // Ctrl+Alt+колесо не за что. От курсора в поле ввода она не зависит — чат как
 // раз и держат открытым, пока печатают в другом месте.
+//
+// СВОИ КЛАВИШИ — единственное место, где RegisterHotKey всё-таки нужен. То же
+// самое без мыши (Dim и Show — на шаг прозрачнее и виднее, Through, Theme)
+// вешают на F-клавиши или программируемое колесо клавиатуры, и крутят его, пока
+// работают в другой программе. Копия нажатия ушла бы и ей: каждый щелчок колеса
+// с F7 запускал бы сборку в Visual Studio. Поэтому, пока есть вынесенные окна,
+// такие клавиши мы у системы забираем (HotkeySpec::exclusive — какие можно).
+//
+// Забранную клавишу не слышит больше никто, даже сырой ввод других программ.
+// Поэтому второму MeetUp, со своими вынесенными окнами, нажатие передаёт тот,
+// кто её держит (relay), а о клавише, занятой чужой программой, говорят
+// настройки (taken) — иначе она молчала бы без объяснений.
 class GlobalHotkeys : public QObject {
     Q_OBJECT
 public:
     // Порядок задаёт и порядок в m_specs, и порядок разбора в fire().
-    enum Action { Mic = 0, Sound, Cam, Share, Full, Leave, Fade, Through, ActionCount };
+    // До Fade — действия конференции, с него — вынесенных окон; Theme нужна и
+    // там и там.
+    enum Action { Mic = 0, Sound, Cam, Share, Full, Leave,
+                  Fade, Through, Dim, Show, Theme, ActionCount };
 
     explicit GlobalHotkeys(MediaSettings* settings, QObject* parent = nullptr);
     ~GlobalHotkeys() override;
@@ -60,21 +75,25 @@ public:
     // назначение клавиши (иначе бинд перехватывал бы сам себя при захвате).
     Q_INVOKABLE void setActive(bool active);
     // Есть ли вынесенные окна: клавиши прозрачности и «кликов насквозь» нужны
-    // только им и слушаются независимо от setActive.
-    Q_INVOKABLE void setPopouts(bool any);
+    // только им и слушаются независимо от setActive. Говорит PipHelper (main.cpp).
+    void setPopouts(bool any);
 
     // Назначение клавиши в настройках. Событий Qt для этого не хватает —
     // одинокий модификатор со стороной в них не выражается, — поэтому аккорд
     // собирает тот же приёмник сырого ввода и отдаёт готовый текст сигналом
     // captured().
     Q_INVOKABLE void startCapture();
+    // Клавишу держит другая программа, и до нас она не дойдёт.
+    Q_INVOKABLE bool taken(const QString& seq);
     Q_INVOKABLE void stopCapture();
 
     // Человекочитаемый вид бинда: "RCtrl+RShift" -> "Пр. Ctrl+Пр. Shift".
     Q_INVOKABLE QString label(const QString& text) const;
 
-    // Зовётся оконной процедурой приёмника; снаружи не нужен.
+    // Зовутся оконной процедурой приёмника; снаружи не нужны.
     void handleRawInput(void* rawInputHandle);
+    void handleHotkey(int action);
+    void handleRelay(unsigned vk);
 
 signals:
     void micHotkey();
@@ -85,9 +104,10 @@ signals:
     void leaveHotkey();
     // Рация: клавиша микрофона зажата (true) или отпущена (false).
     void pttChanged(bool down);
-    // Клавиша прозрачности зажата, и крутят колесо: на сколько процентов
-    // изменить непрозрачность (вверх — плюс).
+    // На сколько процентов изменить непрозрачность (плюс — виднее): крутят
+    // колесо при зажатой Fade или нажали Dim/Show.
     void fadeWheel(int percent);
+    void themeHotkey();
     // «Клики насквозь»: своя клавиша или средняя кнопка при зажатой Fade.
     void throughHotkey();
     void captured(const QString& text);
@@ -95,14 +115,20 @@ signals:
 private:
     void reloadBindings();          // перечитать бинды из настроек
     void refreshListener();         // подписка на сырой ввод нужна или нет
+    bool ensureWindow();            // окно-приёмник сырого ввода и своих клавиш
     bool startListening();
+    void syncOwned();               // забрать или вернуть системе свои клавиши
     void stopListening();
     void resetChord();              // забыть, что было зажато
 
     void onKey(quint32 vk, bool down);
-    void dropStale(quint32 pressedBit);   // забыть залипшие клавиши
+    // Забыть клавиши, отпускания которых мы не видели; нажатая сейчас — не в счёт.
+    void dropStale(quint32 pressedBit, quint32 pressedVk = 0);
     void endChord();                // отпущен последний модификатор аккорда
-    void fire(const HotkeySpec& pressed);
+    // repeat — автоповтор зажатой клавиши: его слушают только Dim и Show.
+    // typing — курсор в нашем поле ввода: клавиши, которыми печатают, не наши.
+    void fire(const HotkeySpec& pressed, bool repeat = false, bool typing = false);
+    void act(int action);
     void finishCapture(const HotkeySpec& spec);
     // Рация: зажат ли ПРЯМО СЕЙЧАС бинд микрофона. Считается по состоянию
     // клавиш, а не по событиям, — так микрофон не может залипнуть открытым из-за
@@ -124,6 +150,7 @@ private:
     bool m_ptt = false;             // режим рации включён в настройках
     bool m_pttDown = false;         // …и клавиша сейчас зажата
     bool m_popouts = false;         // есть вынесенные окна
+    HotkeySpec m_owned[ActionCount];// какие клавиши забраны у системы (пусто — нет)
     bool m_fadeDown = false;        // клавиша прозрачности зажата, колесо наше
     int  m_wheelRest = 0;           // недокрученный остаток (плавные колёса)
     WheelHook* m_wheel = nullptr;
@@ -132,6 +159,7 @@ private:
     bool m_listening = false;
 
     quint32 m_modsDown = 0;         // модификаторы, зажатые сейчас (биты сторон)
+    qint64 m_modAt = 0;             // когда нажали последний из них
     quint32 m_chordPeak = 0;        // сколько их было зажато одновременно
     bool m_chordDirty = false;      // в аккорде побывала обычная клавиша
     QSet<quint32> m_keysDown;       // обычные клавиши — против автоповтора

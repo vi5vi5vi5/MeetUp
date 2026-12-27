@@ -133,12 +133,22 @@ class MediaSettings : public QObject {
     // умолчанию: полностью прозрачное окно иначе было бы нечем вернуть.
     Q_PROPERTY(QString keyFade READ keyFade WRITE setKeyFade NOTIFY keyFadeChanged)
     Q_PROPERTY(QString keyThrough READ keyThrough WRITE setKeyThrough NOTIFY keyThroughChanged)
+    // То же без мыши, по нажатию: прозрачнее и виднее на шаг. Пусто по
+    // умолчанию: такие клавиши у других программ отбираются (см. GlobalHotkeys).
+    Q_PROPERTY(QString keyDim READ keyDim WRITE setKeyDim NOTIFY keyDimChanged)
+    Q_PROPERTY(QString keyShow READ keyShow WRITE setKeyShow NOTIFY keyShowChanged)
+    // Светлая/тёмная тема: поверх светлой программы прозрачный чат читается
+    // одной, поверх тёмной — другой.
+    Q_PROPERTY(QString keyTheme READ keyTheme WRITE setKeyTheme NOTIFY keyThemeChanged)
     // Непрозрачность всех вынесенных окон сразу, 0..100 %. Ноль — окна не
     // видно совсем (и клики оно тогда пропускает само, см. PipHelper).
     Q_PROPERTY(int pipOpacity READ pipOpacity WRITE setPipOpacity NOTIFY pipOpacityChanged)
     // Enter в чате отправляет (Shift+Enter — перенос). Выключено — наоборот:
     // Enter переносит строку, отправляют кнопка и Ctrl+Enter.
     Q_PROPERTY(bool enterSends READ enterSends WRITE setEnterSends NOTIFY enterSendsChanged)
+    // Складывать длинный код в чате до десятка строк. Выключают, когда код
+    // переписывают, глядя в прозрачный чат: раскрыть его там нечем.
+    Q_PROPERTY(bool foldCode READ foldCode WRITE setFoldCode NOTIFY foldCodeChanged)
     // Рация: клавиша микрофона перестаёт быть выключателем и работает на
     // удержание — микрофон открыт, пока она зажата, и закрывается сразу на
     // отпускании. Механизм — в GlobalHotkeys (сырой ввод сообщает и о нажатии,
@@ -205,8 +215,12 @@ public:
     QString keyLeave() const { return m_keyLeave; }
     QString keyFade() const { return m_keyFade; }
     QString keyThrough() const { return m_keyThrough; }
+    QString keyDim() const { return m_keyDim; }
+    QString keyShow() const { return m_keyShow; }
+    QString keyTheme() const { return m_keyTheme; }
     int pipOpacity() const { return m_pipOpacity; }
     bool enterSends() const { return m_enterSends; }
+    bool foldCode() const { return m_foldCode; }
     // Рация без назначенной клавиши микрофона — режим без органа управления:
     // микрофон в нём не открылся бы никогда. Сам выбор при этом не
     // переписывается: назначат клавишу — рация и заработает (ср. autoGain()).
@@ -247,8 +261,12 @@ public:
     void setKeyLeave(const QString& s);
     void setKeyFade(const QString& s);
     void setKeyThrough(const QString& s);
+    void setKeyDim(const QString& s);
+    void setKeyShow(const QString& s);
+    void setKeyTheme(const QString& s);
     void setPipOpacity(int percent);
     void setEnterSends(bool on);
+    void setFoldCode(bool on);
     void setPushToTalk(bool on);
     void setDevMode(bool on);
 
@@ -319,8 +337,12 @@ signals:
     void keyLeaveChanged();
     void keyFadeChanged();
     void keyThroughChanged();
+    void keyDimChanged();
+    void keyShowChanged();
+    void keyThemeChanged();
     void pipOpacityChanged();
     void enterSendsChanged();
+    void foldCodeChanged();
     void pushToTalkChanged();
     void devModeChanged();
     void micLevelChanged();
@@ -361,8 +383,10 @@ private:
     QString m_keyMic, m_keySound, m_keyCam;
     QString m_keyShare, m_keyFull, m_keyLeave;
     QString m_keyFade, m_keyThrough;
+    QString m_keyDim, m_keyShow, m_keyTheme;
     int m_pipOpacity = 100;
     bool m_enterSends = true;
+    bool m_foldCode = true;
     bool m_pushToTalk = false;
     bool m_devMode = false;
 

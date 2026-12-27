@@ -24,6 +24,7 @@
 #include "ScreenSources.h"
 #include "GlobalHotkeys.h"
 #include "PipHelper.h"
+#include "Relaunch.h"
 #include "ChatMarkup.h"
 
 #include "media/AudioEngine.h"
@@ -66,6 +67,13 @@ int main(int argc, char *argv[])
     Cli cli;
     cli.parse(app.arguments());
 
+    // MeetUp уже работает, но спрятан: звонок живёт в вынесенных окнах. Человек
+    // запускает нас, чтобы вернуть его, — зовём и уходим (см. Relaunch.h).
+    // Ярлык с одним сервером, без комнаты, — просьба о новом окне, а не о нём.
+    if (cli.errorText().isEmpty() && (!cli.pending() || !cli.roomCode().isEmpty())
+        && Relaunch::callHidden(cli.roomCode()))
+        return 0;
+
     // QUrl «красиво» декодирует punycode-домены (мит-ап.рф) обратно в юникод,
     // а QWebSocket берёт хост для Host-заголовка ровно из url.host() —
     // кириллица уезжала в хендшейк, и nginx не находил виртуальный хост
@@ -102,6 +110,12 @@ int main(int argc, char *argv[])
     pip.setOpacity(av.pipOpacity() / 100.0);
     QObject::connect(&av, &MediaSettings::pipOpacityChanged, &pip,
                      [&pip, &av] { pip.setOpacity(av.pipOpacity() / 100.0); });
+    // Клавиши вынесенных окон слушаются, пока есть хоть одно такое окно. Связь
+    // здесь, а не в QML: экран конференции, закрываясь, умирал раньше, чем успевал
+    // сказать, что окон больше нет, — и колесо у других программ отбиралось зря.
+    QObject::connect(&pip, &PipHelper::countChanged, &hotkeys,
+                     [&pip, &hotkeys] { hotkeys.setPopouts(pip.count() > 0); });
+    Relaunch relaunch;                     // «позвать спрятанный MeetUp»
     ChatMarkup markup;                     // разметка чата и подсветка кода
     MediaStats stats(&conf);               // счётчики для раздела «Диагностика»
     AudioEngine audio(&conf, &av, &screens, &stats, &cipher);
@@ -157,6 +171,7 @@ int main(int argc, char *argv[])
     engine.rootContext()->setContextProperty("Stats", &stats);
     engine.rootContext()->setContextProperty("Hotkeys", &hotkeys);
     engine.rootContext()->setContextProperty("PipHelper", &pip);
+    engine.rootContext()->setContextProperty("Relaunch", &relaunch);
     engine.rootContext()->setContextProperty("Markup", &markup);
     // Сквозное шифрование: фраза-ключ, ссылка с ключом — Crypto.
     engine.rootContext()->setContextProperty("Crypto", &crypto);
