@@ -161,6 +161,17 @@ AppModal {
         font.pixelSize: Theme.textSm
     }
 
+    // Иначе пропажа своего окна на показе выглядит поломкой.
+    Text {
+        visible: root.tab === 0 && AV.hideFromCapture && !Shield.failed
+        width: parent.width
+        wrapMode: Text.Wrap
+        text: "Окна MeetUp участники не увидят: они скрыты от захвата в настройках интерфейса."
+        color: Theme.textMuted
+        font.family: Theme.uiFont
+        font.pixelSize: Theme.textXs
+    }
+
     // ---- Звук демонстрации ----
     // Тот же тумблер, что в настройках, но здесь он попадается на глаза в
     // единственный момент, когда о звуке вообще думают, — когда выбирают, что

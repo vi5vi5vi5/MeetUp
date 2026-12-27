@@ -104,6 +104,22 @@ Column {
         }
     }
 
+    // Одним выключателем на все окна сразу: и главное, и вынесенные, и выбор файла
+    // (см. CaptureShield.h).
+    SettingSwitch {
+        width: parent.width
+        label: "Скрывать MeetUp от захвата экрана"
+        description: Shield.failed
+            ? "Windows отказалась прятать окна: на захвате их сейчас видно."
+            : "Окна MeetUp видите только вы. Когда экран снимает браузер, Discord, OBS или "
+              + "сам MeetUp, на их месте "
+              + (Shield.blackout
+                 ? "чёрный прямоугольник: убирать их бесследно умеет Windows 10 (2004) и новее."
+                 : "видно то, что под ними. На скриншотах — тоже.")
+        checked: AV.hideFromCapture
+        onToggled: function (v) { AV.hideFromCapture = v }
+    }
+
     Rectangle { width: parent.width; height: 1; color: Theme.border }
 
     SettingSwitch {

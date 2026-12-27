@@ -10,6 +10,7 @@
 static QString devId(const QByteArray& id) { return QString::fromLatin1(id.toBase64()); }
 
 static const char* kGroup = "av";
+const char* MediaSettings::group() { return kGroup; }
 
 // Потолок битрейта демонстрации: "auto" либо кбит/с строкой. Список закрытый —
 // значение приходит из выпадающего списка, а из чужого файла настроек может
@@ -112,6 +113,7 @@ MediaSettings::MediaSettings(QObject* parent) : QObject(parent) {
     m_pipOpacity = qBound(0, s.value("pipOpacity", 100).toInt(), 100);
     m_enterSends = s.value("enterSends", true).toBool();
     m_foldCode = s.value("foldCode", true).toBool();
+    m_hideFromCapture = s.value("hideFromCapture", false).toBool();
     m_pushToTalk = s.value("pushToTalk", false).toBool();
     // Режим разработчика не наследуется от «когда-то включал»: он сохраняется,
     // как и всё остальное, но по умолчанию выключен — иначе первый же запуск у
@@ -447,6 +449,22 @@ void MediaSettings::setFoldCode(bool on) {
     m_foldCode = on;
     save("foldCode", on);
     emit foldCodeChanged();
+}
+
+void MediaSettings::setHideFromCapture(bool on) {
+    if (m_hideFromCapture == on) return;
+    m_hideFromCapture = on;
+    save("hideFromCapture", on);
+    emit hideFromCaptureChanged();
+}
+
+void MediaSettings::rereadHideFromCapture() {
+    QSettings s;
+    s.beginGroup(kGroup);
+    const bool on = s.value("hideFromCapture", false).toBool();
+    if (m_hideFromCapture == on) return;
+    m_hideFromCapture = on;
+    emit hideFromCaptureChanged();
 }
 
 void MediaSettings::setPushToTalk(bool on) {

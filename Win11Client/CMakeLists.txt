@@ -200,6 +200,7 @@ qt_add_executable(Win11Client
     src/GlobalHotkeys.cpp
     src/WheelHook.cpp
     src/Relaunch.cpp
+    src/CaptureShield.cpp
     src/PipHelper.cpp
     src/HotkeySpec.cpp
     src/ChatMarkup.cpp

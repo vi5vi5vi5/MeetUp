@@ -25,6 +25,7 @@
 #include "GlobalHotkeys.h"
 #include "PipHelper.h"
 #include "Relaunch.h"
+#include "CaptureShield.h"
 #include "ChatMarkup.h"
 
 #include "media/AudioEngine.h"
@@ -115,6 +116,9 @@ int main(int argc, char *argv[])
     // сказать, что окон больше нет, — и колесо у других программ отбиралось зря.
     QObject::connect(&pip, &PipHelper::countChanged, &hotkeys,
                      [&pip, &hotkeys] { hotkeys.setPopouts(pip.count() > 0); });
+    // Окна мимо захвата экрана. До движка QML: за окном надо следить с его создания,
+    // иначе на чужой записи мелькнёт весь MeetUp.
+    CaptureShield shield(&av);
     Relaunch relaunch;                     // «позвать спрятанный MeetUp»
     ChatMarkup markup;                     // разметка чата и подсветка кода
     MediaStats stats(&conf);               // счётчики для раздела «Диагностика»
@@ -171,6 +175,7 @@ int main(int argc, char *argv[])
     engine.rootContext()->setContextProperty("Stats", &stats);
     engine.rootContext()->setContextProperty("Hotkeys", &hotkeys);
     engine.rootContext()->setContextProperty("PipHelper", &pip);
+    engine.rootContext()->setContextProperty("Shield", &shield);
     engine.rootContext()->setContextProperty("Relaunch", &relaunch);
     engine.rootContext()->setContextProperty("Markup", &markup);
     // Сквозное шифрование: фраза-ключ, ссылка с ключом — Crypto.

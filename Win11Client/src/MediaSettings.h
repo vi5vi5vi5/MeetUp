@@ -149,6 +149,10 @@ class MediaSettings : public QObject {
     // Складывать длинный код в чате до десятка строк. Выключают, когда код
     // переписывают, глядя в прозрачный чат: раскрыть его там нечем.
     Q_PROPERTY(bool foldCode READ foldCode WRITE setFoldCode NOTIFY foldCodeChanged)
+    // Ни одного окна MeetUp на захвате экрана, в том числе на своей же
+    // демонстрации (механизм — в CaptureShield). По умолчанию выключено: иначе
+    // первый же скриншот без MeetUp выглядел бы поломкой.
+    Q_PROPERTY(bool hideFromCapture READ hideFromCapture WRITE setHideFromCapture NOTIFY hideFromCaptureChanged)
     // Рация: клавиша микрофона перестаёт быть выключателем и работает на
     // удержание — микрофон открыт, пока она зажата, и закрывается сразу на
     // отпускании. Механизм — в GlobalHotkeys (сырой ввод сообщает и о нажатии,
@@ -221,6 +225,7 @@ public:
     int pipOpacity() const { return m_pipOpacity; }
     bool enterSends() const { return m_enterSends; }
     bool foldCode() const { return m_foldCode; }
+    bool hideFromCapture() const { return m_hideFromCapture; }
     // Рация без назначенной клавиши микрофона — режим без органа управления:
     // микрофон в нём не открылся бы никогда. Сам выбор при этом не
     // переписывается: назначат клавишу — рация и заработает (ср. autoGain()).
@@ -267,10 +272,17 @@ public:
     void setPipOpacity(int percent);
     void setEnterSends(bool on);
     void setFoldCode(bool on);
+    void setHideFromCapture(bool on);
     void setPushToTalk(bool on);
     void setDevMode(bool on);
 
     // ---- Для движков (не QML) ----
+
+    // Раздел реестра, где всё это лежит: за ним следит CaptureShield…
+    static const char* group();
+    // …и зовёт сюда, когда выключатель повернул соседний MeetUp. Обратно не
+    // записываем: два экземпляра перебивали бы друг друга.
+    void rereadHideFromCapture();
 
     // Выбранное устройство; если сохранённое исчезло — системное по умолчанию.
     QAudioDevice audioInput() const;
@@ -343,6 +355,7 @@ signals:
     void pipOpacityChanged();
     void enterSendsChanged();
     void foldCodeChanged();
+    void hideFromCaptureChanged();
     void pushToTalkChanged();
     void devModeChanged();
     void micLevelChanged();
@@ -387,6 +400,7 @@ private:
     int m_pipOpacity = 100;
     bool m_enterSends = true;
     bool m_foldCode = true;
+    bool m_hideFromCapture = false;
     bool m_pushToTalk = false;
     bool m_devMode = false;
 
