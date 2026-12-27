@@ -193,6 +193,16 @@ void ConferenceRoom::appendChat(const ChatEntry &entry)
     if (m_history.size() > m_chat.historySize)
         m_history.removeFirst();
 
+    // Длинные сообщения вытесняют старые раньше срока. Последнее остаётся
+    // всегда: его только что разослали всем.
+    qsizetype chars = 0;
+    for (const ChatEntry &e : std::as_const(m_history))
+        chars += e.text.size();
+    while (m_history.size() > 1 && chars > m_chat.historyText) {
+        chars -= m_history.first().text.size();
+        m_history.removeFirst();
+    }
+
     if (entry.image.isEmpty())
         return;
 

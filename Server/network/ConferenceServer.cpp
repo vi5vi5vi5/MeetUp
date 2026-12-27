@@ -309,6 +309,10 @@ void ConferenceServer::handleJoin(ClientSession *session, const QJsonObject &msg
         // подписку просто не поймёт.
         {"features", QJsonArray{QStringLiteral("recv"), QStringLiteral("demand"),
                                 QStringLiteral("kind")}},
+        // Сколько знаков помещается в одно сообщение. Клиент, не нашедший
+        // поля, знает, что говорит со старым сервером: тот молча резал текст
+        // на двух тысячах.
+        {"chat_text_max", m_config.chatTextMax},
     };
     if (!roomTitle.isEmpty())
         joinOk.insert(QStringLiteral("room_title"), roomTitle);
@@ -395,7 +399,13 @@ void ConferenceServer::handleChat(ClientSession *session, const QJsonObject &msg
         return;
     }
 
-    const QString text = msg.value(QStringLiteral("text")).toString().left(2000);
+    // Лишнее не отрезаем, а отказываем: обрубок функции хуже ошибки, а
+    // обрезанный шифротекст не расшифровывается вовсе.
+    const QString text = msg.value(QStringLiteral("text")).toString();
+    if (text.size() > m_config.chatTextMax) {
+        sendError(session, QStringLiteral("text_too_long"));
+        return;
+    }
     const QString image = msg.value(QStringLiteral("image")).toString();
     if (image.size() > m_config.chatImageMaxB64()) {
         sendError(session, QStringLiteral("image_too_large"));

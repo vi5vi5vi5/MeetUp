@@ -225,7 +225,7 @@ level = errors              # off | errors (умолчание) | normal
 | `[auth]` | `registration`, `allow_anonymous_join`, `session_ttl_days`, `min_password_len`, `pbkdf2_iters` |
 | `[rooms]` | `anonymous_create`, `max_total`, `idle_ttl_s`, `max_personal_per_user`, `code_min_len`, `max_aliases_per_room` |
 | `[media]` | `max_screen_shares` |
-| `[chat]` | `history_size`, `history_images`, `image_max_kb` |
+| `[chat]` | `history_size`, `history_images`, `image_max_kb`, `text_max` |
 | `[log]` | `level` |
 
 Два ключа стоит понимать до того, как их трогать. **`rooms.anonymous_create`** —

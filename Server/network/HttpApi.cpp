@@ -179,6 +179,7 @@ ApiResponse HttpApi::handleConfig() const
         {"max_personal_rooms", m_config.maxPersonalPerUser},
         {"max_screen_shares", m_config.maxScreenShares},
         {"chat_image_max_kb", m_config.chatImageMaxKb},
+        {"chat_text_max", m_config.chatTextMax},
         // Есть ли предпросмотр ссылок (GET /api/unfurl). Старый сервер поля
         // не знает — клиент тогда карточек не рисует и не спрашивает.
         {"link_previews", m_previews != nullptr && m_previews->enabled()},

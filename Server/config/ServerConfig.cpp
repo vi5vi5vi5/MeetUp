@@ -131,6 +131,11 @@ const char *kSample = R"conf(# MeetUp — настройки сервера.
 # Потолок картинки в чате, КБ.
 #image_max_kb = 440
 
+# Самое длинное сообщение, в знаках. Клиент узнаёт предел при входе и длиннее
+# не отправляет, а предлагает послать файлом. Вся переписка комнаты в памяти
+# ограничена отдельно: как бы ни писали, старые сообщения уступают место новым.
+#text_max = 64000
+
 # Предпросмотр ссылок: сервер сам открывает ссылку из чата и показывает
 # участникам заголовок, описание и картинку страницы. Сам — чтобы адреса
 # участников не увидел тот, кто прислал ссылку, и чтобы работало в браузере.
@@ -364,6 +369,11 @@ ServerConfig ServerConfig::load(const QString &dataDir)
     if (const auto v = ini.take("chat", "image_max_kb"))
         cfg.chatImageMaxKb = parseInt(*v, cfg.chatImageMaxKb, 1, 100000,
                                       "chat.image_max_kb", &cfg.warnings);
+    // Снизу — 2000: ровно столько вправе прислать клиент, который о пределе не
+    // знает. Сверху — чтобы сообщение заведомо помещалось в кадр WebSocket.
+    if (const auto v = ini.take("chat", "text_max"))
+        cfg.chatTextMax = parseInt(*v, cfg.chatTextMax, 2000, 1000000,
+                                   "chat.text_max", &cfg.warnings);
     if (const auto v = ini.take("chat", "link_previews"))
         cfg.chatLinkPreviews = parseBool(*v, cfg.chatLinkPreviews,
                                          "chat.link_previews", &cfg.warnings);

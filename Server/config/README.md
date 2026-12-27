@@ -112,6 +112,7 @@ main.cpp  ──читает──►  config/  ──передаёт──► 
 | `chat.history_size` | `500` | Сообщений в истории комнаты |
 | `chat.history_images` | `24` | Картинок в истории |
 | `chat.image_max_kb` | `440` | Потолок картинки в чате |
+| `chat.text_max` | `64000` | Самое длинное сообщение, в знаках |
 | `chat.link_previews` | `true` | Предпросмотр ссылок в чате (`GET /api/unfurl`) |
 | `ferry.relay` | — | Релей Ferry по умолчанию для отправки файлов из чата (`https://имя[:порт]`) |
 | `log.level` | `errors` | `off` / `errors` / `normal` |
