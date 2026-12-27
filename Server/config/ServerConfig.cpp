@@ -3,10 +3,12 @@
 #include <optional>
 
 #include <QByteArray>
+#include <QByteArrayList>
 #include <QDir>
 #include <QFile>
 #include <QHash>
 #include <QSaveFile>
+#include <QStringDecoder>
 #include <QTextStream>
 #include <QUrl>
 
@@ -28,6 +30,10 @@ const char *kFileName = "meetup.conf";
 // раскомментирует строку — и только тогда что-то меняется. Так файл заодно
 // работает справочником: какие ключи вообще есть и что они значат, видно, не
 // заглядывая в README.
+//
+// Из него же берутся новые ключи для файлов, созданных прошлыми версиями
+// (addMissingKeys). Поэтому вид строгий: пояснение и сразу под ним
+// `#ключ = значение` без пробела после решётки, между ключами — пустая строка.
 const char *kSample = R"conf(# MeetUp — настройки сервера.
 #
 # Файл создан сервером при первом запуске. Он лежит в примонтированной папке
@@ -237,6 +243,224 @@ private:
     QHash<QString, QString> m_values;
 };
 
+// ---- Дополнение файла от прошлой версии ----
+//
+// Образец пишется один раз, а ключи появляются и потом. Без этого человек,
+// обновивший сервер, жил бы на умолчаниях, не зная, что их можно поменять.
+//
+// Работаем с байтами, а не через Ini: файл принадлежит человеку, и всё, что в
+// нём было, — порядок, заметки, концы строк — должно остаться как было.
+
+// Ключ в строке, действующей или закомментированной. Пусто — строка не о ключе.
+QByteArray keyIn(const QByteArray &line)
+{
+    qsizetype from = 0;
+    while (from < line.size() && (line[from] == '#' || line[from] == ';'
+                                  || line[from] == ' ' || line[from] == '\t'))
+        ++from;
+    const qsizetype eq = line.indexOf('=', from);
+    if (eq < 0)
+        return {};
+    const QByteArray key = line.mid(from, eq - from).trimmed().toLower();
+    for (const char c : key) {
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'))
+            return {};                      // «# Закрыли = …» — это проза
+    }
+    return key;
+}
+
+// Имя секции, если строка — её заголовок.
+QByteArray sectionIn(const QByteArray &line)
+{
+    const QByteArray t = line.trimmed();
+    return t.startsWith('[') && t.endsWith(']') ? t.mid(1, t.size() - 2).trimmed().toLower()
+                                                : QByteArray();
+}
+
+// Настройка из образца: где живёт и строки, которыми описана.
+struct SampleKey
+{
+    QByteArray section;
+    QByteArray key;
+    QByteArrayList lines;       // пояснение и `#ключ = значение`
+};
+
+QList<SampleKey> sampleKeys()
+{
+    QList<SampleKey> out;
+    QByteArray section;
+    QByteArrayList block;
+    for (QByteArray line : QByteArray(kSample).split('\n')) {
+        if (line.endsWith('\r'))
+            line.chop(1);
+        if (const QByteArray s = sectionIn(line); !s.isEmpty()) {
+            section = s;
+            block.clear();
+        } else if (line.isEmpty()) {
+            block.clear();
+        } else {
+            block.append(line);
+            const QByteArray key = keyIn(line);
+            if (!section.isEmpty() && !key.isEmpty() && line.size() > 1 && line[1] != ' ')
+                out.append({section, key, block});
+        }
+    }
+    return out;
+}
+
+// Где в файле кончается секция. Конец — последняя строка с ключом, а не
+// следующий заголовок: между ними может стоять заметка к следующей секции, и
+// вклиниваться между ней и её заголовком нельзя.
+struct SectionSpot
+{
+    qsizetype last = -1;        // -1 — секции в файле нет
+    bool empty = true;          // под заголовком ещё ни одного ключа
+    QByteArrayList keys;
+};
+
+SectionSpot findSection(const QByteArrayList &lines, const QByteArray &name)
+{
+    SectionSpot spot;
+    QByteArray section;
+    for (qsizetype i = 0; i < lines.size(); ++i) {
+        const QByteArray line = lines[i].trimmed();
+        if (const QByteArray s = sectionIn(line); !s.isEmpty()) {
+            section = s;
+            if (section == name) {
+                spot.last = i;
+                spot.empty = true;
+            }
+            continue;
+        }
+        if (section != name || line.isEmpty())
+            continue;
+        const QByteArray key = keyIn(line);
+        // Непонятная, но действующая строка тоже держит место: вставить перед
+        // ней заголовок значило бы унести её в чужую секцию.
+        if (key.isEmpty() && (line.startsWith('#') || line.startsWith(';')))
+            continue;
+        spot.last = i;
+        spot.empty = false;
+        spot.keys.append(key);
+    }
+    return spot;
+}
+
+// Дописывает недостающее в текст файла; в added — «секция.ключ».
+QByteArray withMissingKeys(const QByteArray &text, QStringList *added)
+{
+    const QList<SampleKey> sample = sampleKeys();
+    const QByteArray cr = text.contains("\r\n") ? QByteArray("\r") : QByteArray();
+
+    QByteArray bom;
+    QByteArray body = text;
+    if (body.startsWith("\xEF\xBB\xBF")) {
+        bom = body.left(3);
+        body.remove(0, 3);
+    }
+    QByteArrayList lines = body.split('\n');
+
+    for (const SampleKey &want : sample) {
+        SectionSpot spot = findSection(lines, want.section);
+        if (spot.keys.contains(want.key))
+            continue;
+
+        QByteArrayList fresh;
+        const bool newSection = spot.last < 0;
+        if (newSection) {
+            // Новую секцию ставим туда же, где она в образце, — за ближайшей
+            // предыдущей, что есть в файле. Не нашлась — в конец.
+            for (const SampleKey &other : sample) {
+                if (other.section == want.section)
+                    break;
+                if (const SectionSpot s = findSection(lines, other.section); s.last >= 0)
+                    spot = s;
+            }
+            if (spot.last < 0) {
+                spot.last = lines.size() - 1;
+                while (spot.last >= 0 && lines[spot.last].trimmed().isEmpty())
+                    --spot.last;
+            }
+        }
+        // Пустая строка сверху не нужна началу файла и первому ключу секции.
+        if (spot.last >= 0 && (newSection || !spot.empty))
+            fresh.append(cr);
+        if (newSection)
+            fresh.append('[' + want.section + ']' + cr);
+        for (const QByteArray &line : want.lines)
+            fresh.append(line + cr);
+
+        // Последней строке файла могло не хватать перевода строки.
+        if (spot.last >= 0 && !lines[spot.last].endsWith(cr))
+            lines[spot.last] += cr;
+        const qsizetype next = spot.last + 1;
+        if (next >= lines.size())
+            fresh.append(QByteArray());             // файл кончается переводом строки
+        else if (!lines[next].trimmed().isEmpty())
+            fresh.append(cr);
+        for (qsizetype i = 0; i < fresh.size(); ++i)
+            lines.insert(next + i, fresh[i]);
+        added->append(QString::fromLatin1(want.section + '.' + want.key));
+    }
+    return bom + lines.join('\n');
+}
+
+// Дополняет файл на диске. Возвращает, что дописано; пусто — всё уже было или
+// не вышло (о чём сказано в warnings: сервер при этом работает как работал).
+QStringList addMissingKeys(const QString &path, QStringList *warnings)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return {};                                  // об этом скажет Ini::read
+    const QByteArray old = f.readAll();
+    f.close();
+
+    // Блокнот умеет сохранить файл в UTF-16; наши байты его бы испортили.
+    QStringDecoder utf8(QStringDecoder::Utf8);
+    const QString decoded = utf8(old);
+    if (utf8.hasError() || decoded.contains(QChar(u'\0'))) {
+        warnings->append(QStringLiteral("%1: файл не в UTF-8, новые настройки в него не "
+                                        "дописываю — пересохраните в UTF-8").arg(path));
+        return {};
+    }
+
+    QStringList added;
+    const QByteArray fresh = withMissingKeys(old, &added);
+    if (added.isEmpty())
+        return {};
+
+    const auto giveUp = [&](QString why) {
+        while (why.endsWith(QLatin1Char('.')))
+            why.chop(1);
+        warnings->append(QStringLiteral("%1: есть новые настройки (%2), но дописать их не вышло: "
+                                        "%3. Описание — в config/README.md")
+                             .arg(path, added.join(QLatin1String(", ")), why));
+        return QStringList();
+    };
+
+    // Пишем в тот же файл, а не подменяем новым: в докере сервер работает от
+    // root, и подмена отобрала бы файл у того, кто правит его без sudo.
+    // Открываем без усечения и до копии — нет прав, значит, не тронем ничего.
+    if (!f.open(QIODevice::ReadWrite))
+        return giveUp(f.errorString());
+    const QString backup = path + QLatin1String(".bak");
+    QFile::remove(backup);
+    if (!QFile::copy(path, backup))
+        return giveUp(QStringLiteral("не создаётся копия %1").arg(backup));
+
+    if (f.write(fresh) != fresh.size() || !f.flush()) {
+        // Кончилось место: новое всегда длиннее старого, поэтому под старое
+        // место на диске уже есть.
+        const QString why = f.errorString();
+        f.seek(0);
+        f.write(old);
+        f.flush();
+        f.resize(old.size());
+        return giveUp(why);
+    }
+    return added;
+}
+
 bool parseBool(const QString &raw, bool fallback, const char *where, QStringList *warnings)
 {
     const QString v = raw.trimmed().toLower();
@@ -282,8 +506,8 @@ ServerConfig ServerConfig::load(const QString &dataDir)
     ServerConfig cfg;
     cfg.path = QDir(dataDir).filePath(QLatin1String(kFileName));
 
-    // Файла нет — кладём образец. Это делается один раз в жизни сервера и
-    // избавляет человека от поиска «а где вообще настройки».
+    // Файла нет — кладём образец: он избавляет человека от поиска «а где вообще
+    // настройки». Есть — дописываем ключи, появившиеся с тех пор.
     if (!QFile::exists(cfg.path)) {
         QSaveFile sample(cfg.path);
         if (sample.open(QIODevice::WriteOnly | QIODevice::Text)) {
@@ -292,6 +516,8 @@ ServerConfig ServerConfig::load(const QString &dataDir)
         }
         if (!cfg.createdNow)
             cfg.warnings.append(QStringLiteral("не удалось создать %1").arg(cfg.path));
+    } else {
+        cfg.addedKeys = addMissingKeys(cfg.path, &cfg.warnings);
     }
 
     Ini ini;

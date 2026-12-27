@@ -196,6 +196,10 @@ powershell -ExecutionPolicy Bypass -File tools\run.ps1
 пересборку образа, и `git pull`. Внутри — все ключи, закомментированные и с
 объяснениями: раскомментировал строку — поменял значение.
 
+После обновления сервер сам дописывает в этот файл новые ключи, тоже
+закомментированными. Ваши строки он не трогает, а прежний файл оставляет рядом
+как `meetup.conf.bak`.
+
 ```ini
 [server]
 name = Дача                 # имя инстанса: видно на входе и в десктопе
@@ -225,7 +229,8 @@ level = errors              # off | errors (умолчание) | normal
 | `[auth]` | `registration`, `allow_anonymous_join`, `session_ttl_days`, `min_password_len`, `pbkdf2_iters` |
 | `[rooms]` | `anonymous_create`, `max_total`, `idle_ttl_s`, `max_personal_per_user`, `code_min_len`, `max_aliases_per_room` |
 | `[media]` | `max_screen_shares` |
-| `[chat]` | `history_size`, `history_images`, `image_max_kb`, `text_max` |
+| `[chat]` | `history_size`, `history_images`, `image_max_kb`, `text_max`, `link_previews` |
+| `[ferry]` | `relay` |
 | `[log]` | `level` |
 
 Два ключа стоит понимать до того, как их трогать. **`rooms.anonymous_create`** —

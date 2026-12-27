@@ -4,8 +4,9 @@
 #
 #  Поднимает собранный сервер на свободных портах с пустой базой и
 #  проходит главный сценарий аккаунта: конфиг, регистрация, сессия по
-#  куке, личная комната, выход. Ничего не мокается — это тот же бинарь,
-#  что уезжает в docker, и та же SQLite.
+#  куке, личная комната, выход. Потом — что файл настроек от прошлой версии
+#  дополняется, не теряя написанного. Ничего не мокается — это тот же
+#  бинарь, что уезжает в docker, и та же SQLite.
 #
 #  Запуск (после сборки сервера):
 #      cmake -S Server -B Server/build -DCMAKE_BUILD_TYPE=Release
@@ -35,7 +36,8 @@ bad() { echo "  [ПРОВАЛ] $1"; FAIL=$((FAIL + 1)); }
 "$SERVER" --http-port "$HTTP_PORT" --ws-port "$WS_PORT" \
           --web-root "$ROOT/web" --data-dir "$WORK/data" > "$WORK/server.log" 2>&1 &
 PID=$!
-trap 'kill $PID 2>/dev/null; rm -rf "$WORK"' EXIT
+PID2=
+trap 'kill $PID $PID2 2>/dev/null; rm -rf "$WORK"' EXIT
 
 up=0
 for _ in $(seq 50); do
@@ -97,10 +99,41 @@ req POST /api/auth/login '{"login":"smoke","password":"неправильный"
 req POST /api/auth/login '{"login":"smoke","password":"correct horse battery"}'
 [ "$CODE" = 200 ] && ok "вход снова" || bad "вход: $CODE $body"
 
+echo "=== Настройки от прошлой версии ==="
+OLD="$WORK/old"
+mkdir -p "$OLD"
+printf '[server]\nname = Дача, второй этаж\n\n[chat]\nhistory_size = 77\n# моя заметка\n' > "$OLD/meetup.conf"
+cp "$OLD/meetup.conf" "$WORK/was.conf"
+# old_run — поднять сервер на этой папке, забрать /api/config, погасить.
+old_run() {
+    "$SERVER" --http-port $((HTTP_PORT + 1)) --ws-port $((WS_PORT + 1)) \
+              --web-root "$ROOT/web" --data-dir "$OLD" > "$WORK/old.log" 2>&1 &
+    PID2=$!
+    body=
+    for _ in $(seq 50); do
+        body="$(curl -s "http://127.0.0.1:$((HTTP_PORT + 1))/api/config")" && break
+        sleep 0.1
+    done
+    kill $PID2 2>/dev/null; wait $PID2 2>/dev/null; PID2=
+}
+old_run
+CONF="$OLD/meetup.conf"
+tr -d '\r' < "$CONF" | grep -q '^#text_max = ' && grep -q '^\[media\]' "$CONF" \
+    && ok "новые ключи дописаны" || bad "новые ключи не дописаны"
+[ "$(grep -cE '^(name = Дача, второй этаж|history_size = 77|# моя заметка)$' "$CONF")" = 3 ] \
+    && [ "$(grep -cE '^[a-z_]+ *=' "$CONF")" = 2 ] \
+    && [ "$(echo "$body" | jq -r .name)" = "Дача, второй этаж" ] \
+    && ok "значения и заметки человека целы" || bad "файл человека изменён: $body"
+cmp -s "$CONF.bak" "$WORK/was.conf" && ok "прежний файл — в .bak" || bad "копия не та"
+cp "$CONF" "$WORK/first.conf"
+old_run
+cmp -s "$CONF" "$WORK/first.conf" && ok "второй запуск файл не трогает" || bad "второй запуск правит файл снова"
+
 echo
 echo "прошло: $PASS, провалено: $FAIL"
 if [ "$FAIL" -ne 0 ]; then
     echo "--- журнал сервера ---"
     tail -40 "$WORK/server.log"
+    [ -f "$WORK/old.log" ] && tail -20 "$WORK/old.log"
     exit 1
 fi

@@ -98,6 +98,11 @@ int main(int argc, char *argv[])
                                                   : QString());
     if (cfg.createdNow)
         qCInfo(lcApp).noquote() << QStringLiteral("Создан файл настроек %1").arg(cfg.path);
+    if (!cfg.addedKeys.isEmpty())
+        qCInfo(lcApp).noquote()
+            << QStringLiteral("Файл настроек %1 дополнен новыми ключами: %2. Ваши значения не "
+                              "тронуты, прежний файл — %1.bak")
+                   .arg(cfg.path, cfg.addedKeys.join(QLatin1String(", ")));
     // Про опечатки в конфиге говорим вслух и на уровне errors: настройка,
     // которая молча не применилась, хуже настройки, которой нет.
     for (const QString &warning : cfg.warnings)
